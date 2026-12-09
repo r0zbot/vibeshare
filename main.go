@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"embed"
 	"flag"
 	"io/fs"
@@ -23,16 +24,15 @@ func main() {
 		log.Fatal("set both -tls-cert and -tls-key for HTTPS")
 	}
 
-	config := iceConfig{
-		stunURLs: urlsFromEnv("STUN_URLS", "stun:stun.l.google.com:19302"),
-		turnURLs: urlsFromEnv("TURN_URLS", ""),
-		secret:   os.Getenv("TURN_SECRET"),
+	sfu, err := readSFUConfig()
+	if err != nil {
+		log.Fatal(err)
 	}
-	if (len(config.turnURLs) == 0) != (config.secret == "") {
-		log.Fatal("set both TURN_URLS and TURN_SECRET to enable TURN")
+	obsEnabled := os.Getenv("OBS_ENABLED") == "true"
+	if obsEnabled && sfu.url == "" {
+		log.Fatal("configure LiveKit to enable OBS")
 	}
-
-	app := &signalingServer{rooms: make(map[string]*room), ice: config}
+	app := &signalingServer{rooms: make(map[string]*room), iceServers: stunServers(), sfu: sfu, obsEnabled: obsEnabled}
 	assets, err := fs.Sub(webFiles, "web")
 	if err != nil {
 		log.Fatal(err)
@@ -40,6 +40,9 @@ func main() {
 	index, err := fs.ReadFile(assets, "index.html")
 	if err != nil {
 		log.Fatal(err)
+	}
+	if obsEnabled {
+		index = bytes.Replace(index, []byte(`data-obs="false"`), []byte(`data-obs="true"`), 1)
 	}
 	page := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -52,14 +55,17 @@ func main() {
 	mux.HandleFunc("GET /watch/{room}", page)
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServerFS(assets)))
 	mux.HandleFunc("POST /api/rooms", app.createRoom)
+	mux.HandleFunc("POST /api/rooms/{room}/host", app.hostEvents)
 	mux.HandleFunc("GET /api/rooms/{room}/host", app.hostEvents)
 	mux.HandleFunc("GET /api/rooms/{room}/watch", app.viewerEvents)
 	mux.HandleFunc("POST /api/rooms/{room}/signal", app.signal)
+	mux.HandleFunc("POST /api/rooms/{room}/obs", app.obsSettings)
+	mux.HandleFunc("DELETE /api/rooms/{room}/obs", app.obsSettings)
 	mux.HandleFunc("DELETE /api/rooms/{room}", app.endRoom)
 
 	server := &http.Server{
 		Addr:              *addr,
-		Handler:           withHeaders(mux),
+		Handler:           withHeaders(mux, sfu),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		IdleTimeout:       60 * time.Second,
@@ -73,23 +79,32 @@ func main() {
 	log.Fatal(server.ListenAndServe())
 }
 
-func urlsFromEnv(name, fallback string) []string {
-	raw, exists := os.LookupEnv(name)
+func stunServers() []iceServer {
+	raw, exists := os.LookupEnv("STUN_URLS")
 	if !exists {
-		raw = fallback
+		raw = "stun:stun.l.google.com:19302"
 	}
 	var urls []string
 	for _, uri := range strings.Split(raw, ",") {
-		if uri = strings.TrimSpace(uri); uri != "" {
+		uri = strings.TrimSpace(uri)
+		scheme, address, _ := strings.Cut(uri, ":")
+		if address != "" && (strings.EqualFold(scheme, "stun") || strings.EqualFold(scheme, "stuns")) {
 			urls = append(urls, uri)
 		}
 	}
-	return urls
+	if len(urls) == 0 {
+		return nil
+	}
+	return []iceServer{{URLs: urls}}
 }
 
-func withHeaders(next http.Handler) http.Handler {
+func withHeaders(next http.Handler, sfu sfuConfig) http.Handler {
+	policy := "default-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+	if sfu.url != "" {
+		policy += "; connect-src 'self' " + sfu.url + " " + sfu.origin
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+		w.Header().Set("Content-Security-Policy", policy)
 		w.Header().Set("Permissions-Policy", "display-capture=(self), camera=(self), microphone=(self)")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")

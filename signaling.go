@@ -1,9 +1,7 @@
 package main
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -12,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,24 +26,36 @@ const (
 type signalingServer struct {
 	mu          sync.Mutex
 	rooms       map[string]*room
-	recentStops [maxRooms]string
+	recentStops [maxRooms]stoppedRoom
 	nextStop    int
-	ice         iceConfig
+	iceServers  []iceServer
+	sfu         sfuConfig
+	obsEnabled  bool
+	obsMu       sync.Mutex
+}
+
+type stoppedRoom struct {
+	id        string
+	presenter string
 }
 
 type room struct {
-	id      string
-	token   string
-	host    *subscriber
-	viewers map[string]*subscriber
-	done    chan struct{}
-	ended   bool
+	id         string
+	token      string
+	presenter  string
+	host       *subscriber
+	viewers    map[string]*subscriber
+	done       chan struct{}
+	closeEvent string
+	sfuRoom    string
+	obs        bool
 }
 
 type subscriber struct {
-	token  string
-	events chan event
-	done   chan struct{}
+	token    string
+	events   chan event
+	done     chan struct{}
+	usingSFU bool
 }
 
 func newSubscriber() *subscriber {
@@ -59,35 +68,12 @@ type event struct {
 	Data       json.RawMessage `json:"data,omitempty"`
 	Token      string          `json:"token,omitempty"`
 	ICEServers []iceServer     `json:"iceServers,omitempty"`
-}
-
-type iceConfig struct {
-	stunURLs []string
-	turnURLs []string
-	secret   string
+	Fallback   bool            `json:"fallback,omitempty"`
+	SFU        *sfuAccess      `json:"sfu,omitempty"`
 }
 
 type iceServer struct {
-	URLs       []string `json:"urls"`
-	Username   string   `json:"username,omitempty"`
-	Credential string   `json:"credential,omitempty"`
-}
-
-func (c iceConfig) servers(id string) []iceServer {
-	var servers []iceServer
-	if len(c.stunURLs) > 0 {
-		servers = append(servers, iceServer{URLs: c.stunURLs})
-	}
-	if len(c.turnURLs) > 0 {
-		expiry := strconv.FormatInt(time.Now().Add(24*time.Hour).Unix(), 10)
-		username := expiry + ":" + id
-		mac := hmac.New(sha1.New, []byte(c.secret)) // coturn's TURN REST authentication uses HMAC-SHA1.
-		mac.Write([]byte(username))
-		servers = append(servers, iceServer{
-			URLs: c.turnURLs, Username: username, Credential: base64.StdEncoding.EncodeToString(mac.Sum(nil)),
-		})
-	}
-	return servers
+	URLs []string `json:"urls"`
 }
 
 func randomToken(bytes int) string {
@@ -131,8 +117,8 @@ func (s *signalingServer) createRoom(w http.ResponseWriter, r *http.Request) {
 	time.AfterFunc(hostDeadline, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.rooms[current.id] == current && current.host == nil {
-			s.closeRoom(current, false)
+		if s.rooms[current.id] == current && current.host == nil && !current.obs {
+			s.closeRoom(current, "")
 		}
 	})
 
@@ -142,39 +128,69 @@ func (s *signalingServer) createRoom(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *signalingServer) hostEvents(w http.ResponseWriter, r *http.Request) {
-	if !requireStreamGET(w, r) {
+	starting := r.Method == http.MethodPost
+	if !starting && !requireStreamGET(w, r) {
 		return
 	}
 	id, token := r.PathValue("room"), bearerToken(r)
+	presenter := r.Header.Get("X-VibeShare-Presenter")
 	if !ownsRoom(id, token) {
 		http.NotFound(w, r)
 		return
+	}
+	if (starting || presenter != "") && len(presenter) != 36 {
+		http.Error(w, "Invalid presenter session.", http.StatusBadRequest)
+		return
+	}
+	if starting && s.obsEnabled {
+		s.mu.Lock()
+		known := s.rooms[id] != nil
+		s.mu.Unlock()
+		if !known {
+			// Existing browser shares can still start while the SFU is offline.
+			_ = s.restoreOBSRoom(r.Context(), id)
+		}
 	}
 	s.mu.Lock()
 	if r.Context().Err() != nil {
 		s.mu.Unlock()
 		return
 	}
-	if slices.Contains(s.recentStops[:], id) {
+	stoppedAt := s.stoppedRoomIndex(id)
+	if stoppedAt >= 0 && (!starting || s.recentStops[stoppedAt].presenter == presenter) {
 		s.mu.Unlock()
 		http.Error(w, "The presenter ended this share.", http.StatusGone)
 		return
 	}
 	current := s.rooms[id]
+	if current != nil && current.obs {
+		s.mu.Unlock()
+		http.Error(w, "Turn off OBS sharing before switching sources.", http.StatusConflict)
+		return
+	}
 	if current == nil && len(s.rooms) >= maxRooms {
 		s.mu.Unlock()
 		http.Error(w, "The server is full. Try again shortly.", http.StatusServiceUnavailable)
 		return
 	}
 	if current != nil && current.host != nil {
-		s.closeRoom(current, false)
+		if !starting && current.presenter != "" && current.presenter != presenter {
+			s.mu.Unlock()
+			http.Error(w, "This share was resumed in another tab.", http.StatusConflict)
+			return
+		}
+		s.closeRoom(current, "replaced")
 		current = nil
 	}
 	if current == nil {
 		current = newRoom(id, token)
 		s.rooms[id] = current
 	}
+	if stoppedAt >= 0 {
+		s.recentStops[stoppedAt] = stoppedRoom{}
+	}
 	host := newSubscriber()
+	current.presenter = presenter
 	current.host = host
 	s.mu.Unlock()
 
@@ -182,10 +198,10 @@ func (s *signalingServer) hostEvents(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.rooms[current.id] == current {
-			s.closeRoom(current, false)
+			s.closeRoom(current, "")
 		}
 	}()
-	serveEvents(w, r, current, host, event{Type: "ready", ICEServers: s.ice.servers(current.id)})
+	serveEvents(w, r, current, host, event{Type: "ready", ICEServers: s.iceServers})
 }
 
 func (s *signalingServer) viewerEvents(w http.ResponseWriter, r *http.Request) {
@@ -193,9 +209,19 @@ func (s *signalingServer) viewerEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	current := s.rooms[r.PathValue("room")]
-	if current == nil || current.host == nil {
-		ended := slices.Contains(s.recentStops[:], r.PathValue("room"))
+	id := r.PathValue("room")
+	current := s.rooms[id]
+	if s.obsEnabled && (current == nil || (current.host == nil && !current.obs)) && s.stoppedRoomIndex(id) < 0 {
+		s.mu.Unlock()
+		if err := s.restoreOBSRoom(r.Context(), id); err != nil {
+			http.Error(w, "The OBS media server is unavailable. Try again shortly.", http.StatusServiceUnavailable)
+			return
+		}
+		s.mu.Lock()
+		current = s.rooms[id]
+	}
+	if current == nil || (current.host == nil && !current.obs) {
+		ended := s.stoppedRoomIndex(r.PathValue("room")) >= 0
 		s.mu.Unlock()
 		if ended {
 			http.Error(w, "The presenter ended this share.", http.StatusGone)
@@ -204,30 +230,38 @@ func (s *signalingServer) viewerEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if current.obs && current.sfuRoom == "" {
+		s.mu.Unlock()
+		http.Error(w, "The OBS share is starting. Try again shortly.", http.StatusServiceUnavailable)
+		return
+	}
 	if len(current.viewers) >= maxViewers {
 		s.mu.Unlock()
 		http.Error(w, "This share is full. Try again when a viewer leaves.", http.StatusConflict)
 		return
 	}
-	id, viewer := randomToken(18), newSubscriber()
-	if !s.sendHost(current, event{Type: "viewer-joined", Peer: id}) {
+	peer, viewer := randomToken(18), newSubscriber()
+	if !current.obs && !s.sendHost(current, event{Type: "viewer-joined", Peer: peer}) {
 		s.mu.Unlock()
 		http.Error(w, "The presenter is reconnecting.", http.StatusServiceUnavailable)
 		return
 	}
-	current.viewers[id] = viewer
+	current.viewers[peer] = viewer
+	ready := event{Type: "ready", Peer: peer, Token: viewer.token, ICEServers: s.iceServers, Fallback: s.sfu.url != ""}
+	if current.obs {
+		access := s.sfu.access(current.sfuRoom, peer, false)
+		ready = event{Type: "obs", SFU: &access}
+	}
 	s.mu.Unlock()
 
 	defer func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.rooms[current.id] == current && current.viewers[id] == viewer {
-			s.dropViewer(current, id)
+		if s.rooms[current.id] == current && current.viewers[peer] == viewer {
+			s.dropViewer(current, peer)
 		}
 	}()
-	serveEvents(w, r, current, viewer, event{
-		Type: "ready", Peer: id, Token: viewer.token, ICEServers: s.ice.servers(id),
-	})
+	serveEvents(w, r, current, viewer, ready)
 }
 
 func (s *signalingServer) endRoom(w http.ResponseWriter, r *http.Request) {
@@ -238,15 +272,31 @@ func (s *signalingServer) endRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	presenter := r.Header.Get("X-VibeShare-Presenter")
+	current := s.rooms[id]
+	if current != nil && current.obs {
+		http.Error(w, "Use the OBS controls to turn off this share.", http.StatusConflict)
+		return
+	}
+	if current != nil && current.presenter != "" && current.presenter != presenter {
+		http.Error(w, "This share was resumed in another tab.", http.StatusConflict)
+		return
+	}
 	// Reject any in-flight reconnect that reaches us after the stop request.
-	if !slices.Contains(s.recentStops[:], id) {
-		s.recentStops[s.nextStop] = id
+	if s.stoppedRoomIndex(id) < 0 {
+		s.recentStops[s.nextStop] = stoppedRoom{id: id, presenter: presenter}
 		s.nextStop = (s.nextStop + 1) % len(s.recentStops)
 	}
-	if current := s.rooms[id]; current != nil {
-		s.closeRoom(current, true)
+	if current != nil {
+		s.closeRoom(current, "ended")
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// A stop record applies until the owner explicitly opens a different session.
+// The caller holds s.mu.
+func (s *signalingServer) stoppedRoomIndex(id string) int {
+	return slices.IndexFunc(s.recentStops[:], func(stop stoppedRoom) bool { return stop.id == id })
 }
 
 func (s *signalingServer) signal(w http.ResponseWriter, r *http.Request) {
@@ -285,6 +335,10 @@ func (s *signalingServer) signal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case viewer != nil && sameToken(token, viewer.token):
+		if msg.Type == "fallback" {
+			s.requestSFU(w, current, msg.Peer, viewer)
+			return
+		}
 		if msg.Type != "answer" && msg.Type != "candidate" {
 			http.Error(w, "Invalid viewer message.", http.StatusBadRequest)
 			return
@@ -301,9 +355,9 @@ func (s *signalingServer) signal(w http.ResponseWriter, r *http.Request) {
 }
 
 // Room and queue mutations require s.mu. Disconnect a slow consumer rather than block the other peers.
-func (s *signalingServer) closeRoom(current *room, ended bool) {
+func (s *signalingServer) closeRoom(current *room, closeEvent string) {
 	delete(s.rooms, current.id)
-	current.ended = ended
+	current.closeEvent = closeEvent
 	close(current.done)
 }
 
@@ -312,7 +366,7 @@ func (s *signalingServer) sendHost(current *room, msg event) bool {
 	case current.host.events <- msg:
 		return true
 	default:
-		s.closeRoom(current, false)
+		s.closeRoom(current, "")
 		return false
 	}
 }
@@ -320,6 +374,12 @@ func (s *signalingServer) sendHost(current *room, msg event) bool {
 func (s *signalingServer) dropViewer(current *room, id string) {
 	close(current.viewers[id].done)
 	delete(current.viewers, id)
+	if current.obs {
+		if len(current.viewers) == 0 {
+			s.closeRoom(current, "")
+		}
+		return
+	}
 	s.sendHost(current, event{Type: "viewer-left", Peer: id})
 }
 
@@ -354,8 +414,8 @@ func serveEvents(w http.ResponseWriter, r *http.Request, current *room, sub *sub
 		case <-sub.done:
 			return
 		case <-current.done:
-			if current.ended {
-				send(event{Type: "ended"})
+			if current.closeEvent == "ended" || (current.closeEvent == "replaced" && sub == current.host) {
+				send(event{Type: current.closeEvent})
 			}
 			return
 		case msg := <-sub.events:

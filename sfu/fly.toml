@@ -1,0 +1,70 @@
+app = "vibeshare-sfu"
+primary_region = "gru"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  WHIP_BASE_URL = "https://vibeshare-sfu.fly.dev/whip"
+
+[mounts]
+  source = "vibeshare_ingress_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 7990
+  force_https = true
+  auto_start_machines = true
+  auto_stop_machines = "off"
+
+  [http_service.http_options]
+    idle_timeout = 600
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/"
+    interval = "15s"
+    timeout = "3s"
+    grace_period = "5s"
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/whip-health"
+    interval = "15s"
+    timeout = "3s"
+    grace_period = "5s"
+
+[[services]]
+  protocol = "udp"
+  internal_port = 7882
+  auto_start_machines = true
+  auto_stop_machines = "off"
+
+  [[services.ports]]
+    port = 7882
+
+[[services]]
+  protocol = "udp"
+  internal_port = 7885
+  auto_start_machines = true
+  auto_stop_machines = "off"
+
+  [[services.ports]]
+    port = 7885
+
+[[services]]
+  protocol = "tcp"
+  internal_port = 7881
+  auto_start_machines = true
+  auto_stop_machines = "off"
+
+  [[services.ports]]
+    port = 7881
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 2
+  memory = "1gb"
+
+[[restart]]
+  policy = "always"

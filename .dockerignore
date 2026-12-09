@@ -1,6 +1,10 @@
 **
 !Dockerfile
 !go.mod
+!package.json
+!package-lock.json
 !*.go
 !web/
 !web/**
+web/livekit.js
+web/livekit-LICENSE.txt

@@ -6,10 +6,11 @@
   <meta name="theme-color" content="#111319">
   <meta name="description" content="Share your screen or camera live with a link.">
   <title>VibeShare</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon.png">
   <link rel="stylesheet" href="/assets/style.css">
   <script type="module" src="/assets/app.js"></script>
 </head>
-<body>
+<body data-obs="false">
   <header class="topbar">
     <div class="container topbar-inner">
       <a href="/" class="brand"><span class="brand-icon" aria-hidden="true"></span>VibeShare</a>
@@ -28,7 +29,7 @@
           <div class="stage">
             <div id="preview-placeholder" class="placeholder">
               <span class="display-icon" aria-hidden="true"></span>
-              <p>Your video will appear here</p>
+              <p id="preview-message">Your video will appear here</p>
             </div>
             <video id="preview" autoplay muted playsinline hidden aria-label="Local video preview"></video>
           </div>
@@ -39,15 +40,53 @@
         </section>
         <section class="panel controls" aria-labelledby="session-title">
           <h2 id="session-title">Your session</h2>
+          <div class="capture-field" id="resolution-field">
+            <label for="share-resolution">Share resolution</label>
+            <select id="share-resolution">
+              <option value="480">480p · 854 × 480</option>
+              <option value="720">720p · 1280 × 720</option>
+              <option value="1080" selected>1080p · 1920 × 1080</option>
+              <option value="1440">1440p · 2560 × 1440</option>
+              <option value="2160">4K · 3840 × 2160</option>
+            </select>
+            <p class="notice" id="resolution-error" role="status" hidden>This source couldn’t switch to that resolution.</p>
+          </div>
+          <div class="capture-field" id="video-mode-field">
+            <label for="video-mode">Video mode</label>
+            <select id="video-mode">
+              <option value="motion" selected>Motion · smoother playback</option>
+              <option value="detail">Detail · sharper text and images</option>
+            </select>
+          </div>
           <div id="share-actions" class="share-actions">
+            <p class="hint" id="resume-hint" hidden>Choose a source to resume with the same viewing link.</p>
             <button type="button" class="primary" id="start-screen">Share screen</button>
             <button type="button" class="secondary" id="start-camera">Share camera</button>
+            <button type="button" class="secondary" id="start-obs" hidden>Share from OBS</button>
             <label class="audio-option">
-              <input id="include-audio" type="checkbox" aria-describedby="audio-hint">
+              <input id="include-audio" type="checkbox" aria-describedby="audio-hint" checked>
               Include audio
             </label>
             <p class="hint" id="audio-hint">Screen audio when available, or microphone with camera.</p>
           </div>
+          <section id="obs-settings" class="obs-settings" aria-label="OBS setup" hidden>
+            <p class="hint">In OBS, go to <strong>Settings → Stream</strong> and choose <strong>WHIP</strong>. Paste these values, then click <strong>Start Streaming</strong>.</p>
+            <div>
+              <label for="obs-server">Server</label>
+              <div class="link-field">
+                <input id="obs-server" type="text" readonly spellcheck="false">
+                <button type="button" id="copy-obs-server" aria-label="Copy OBS server">Copy</button>
+              </div>
+            </div>
+            <div>
+              <label for="obs-token">Bearer token</label>
+              <div class="link-field">
+                <input id="obs-token" type="password" readonly autocomplete="off">
+                <button type="button" id="copy-obs-token" aria-label="Copy OBS bearer token">Copy</button>
+              </div>
+            </div>
+            <button type="button" class="stop" id="stop-obs">Turn off OBS sharing</button>
+          </section>
           <button type="button" class="stop" id="stop" hidden>Stop sharing</button>
           <div class="link-section">
             <label for="share-link">Viewing link</label>
@@ -55,7 +94,8 @@
               <input id="share-link" type="text" readonly placeholder="Start sharing to get a link" spellcheck="false">
               <button type="button" id="copy" disabled>Copy</button>
             </div>
-            <p class="hint">Anyone with the link can watch while you’re sharing.</p>
+            <p class="hint">Anyone with this link can watch whenever you share on it.</p>
+            <button id="new-link" class="new-link" type="button" hidden>Use a new link</button>
           </div>
           <p class="notice" id="host-message" role="status" hidden></p>
         </section>

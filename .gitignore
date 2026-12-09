@@ -1,3 +1,6 @@
 /bin/
 /vibeshare
 /vibeshare.exe
+/node_modules/
+/web/livekit.js
+/web/livekit-LICENSE.txt

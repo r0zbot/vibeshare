@@ -2,25 +2,89 @@ import { PeerLink, auth, linkedController, receiveEvents, reconnect, request, si
 
 const element = (id) => document.getElementById(id);
 const captureFPS = 60;
+const resolutionWidths = { 480: 854, 720: 1280, 1080: 1920, 1440: 2560, 2160: 3840 };
+const defaultResolution = "1080";
+const degradationPreferences = { motion: "maintain-framerate", detail: "maintain-resolution" };
+const defaultVideoMode = "motion";
+const senderModeUpdates = new WeakMap();
 const captureSources = {
   screen: {
     method: "getDisplayMedia",
     label: "Screen",
     prompt: "Choose a screen",
-    hint: "detail",
     denied: "Screen sharing was canceled or permission was denied.",
   },
   camera: {
     method: "getUserMedia",
     label: "Camera",
     prompt: "Opening camera",
-    hint: "motion",
     denied: "Allow camera access and microphone access if you selected audio.",
   },
 };
 const watchPath = window.location.pathname.match(/^\/watch\/([^/]+)$/);
+const roomIDPattern = /^[A-Za-z0-9_-]{24}$/;
+const presenterKey = "vibeshare.presenter";
+const viewerKey = "vibeshare.viewer";
+const resolutionKey = "vibeshare.resolution";
+const videoModeKey = "vibeshare.videoMode";
+const obsEnabled = document.body.dataset.obs === "true";
+const copyTimers = new WeakMap();
 let host;
 let watch;
+let presenterRoom;
+let obsBusy = false;
+let preferredResolution = defaultResolution;
+let preferredVideoMode = defaultVideoMode;
+let pendingStop;
+
+function readState(key, storage = "sessionStorage") {
+  try {
+    return JSON.parse(window[storage].getItem(key));
+  } catch {
+    return null;
+  }
+}
+
+function writeState(key, value, storage = "sessionStorage") {
+  try {
+    if (value === null) window[storage].removeItem(key);
+    else window[storage].setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readBrowserState(key) {
+  return readState(key, "localStorage") ?? readState(key);
+}
+
+function writeBrowserState(key, value) {
+  const persisted = writeState(key, value, "localStorage");
+  writeState(key, persisted ? null : value);
+}
+
+function savedPresenter() {
+  const room = readBrowserState(presenterKey);
+  if (room && typeof room.id === "string" && roomIDPattern.test(room.id)
+      && typeof room.token === "string" && /^[A-Za-z0-9_-]{43}$/.test(room.token)
+      && (room.source === "obs" || Object.hasOwn(captureSources, room.source))) return room;
+  return null;
+}
+
+function rememberPresenter(room) {
+  presenterRoom = room;
+  writeBrowserState(presenterKey, room);
+}
+
+function restoreAudioChoice() {
+  const option = element("include-audio");
+  option.checked = typeof presenterRoom?.includeAudio === "boolean" ? presenterRoom.includeAudio : option.defaultChecked;
+}
+
+function presenterHeaders(session) {
+  return { ...auth(session.room.token), "X-VibeShare-Presenter": session.presenterID };
+}
 
 function status(id, label, state = "") {
   const badge = element(id);
@@ -39,21 +103,93 @@ function preview(stream, label) {
   video.hidden = !stream;
   element("preview-placeholder").hidden = Boolean(stream);
   element("viewers").hidden = !stream;
+  showCaptureDetails(stream, label);
+}
+
+function showCaptureDetails(stream, label) {
   const { width, height } = stream?.getVideoTracks()[0].getSettings() ?? {};
   element("capture-details").textContent = width && height
     ? label + " · " + width + " × " + height + (stream.getAudioTracks().length ? " · With audio" : "")
     : label ?? "Video preview";
 }
 
+function videoConstraints(resolution, sourceKey) {
+  const width = resolutionWidths[resolution];
+  const height = Number(resolution);
+  const constraints = {
+    frameRate: { ideal: captureFPS },
+    width: { ideal: width, max: width },
+    height: { ideal: height, max: height },
+  };
+  if (sourceKey === "camera") constraints.resizeMode = { ideal: "crop-and-scale" };
+  return constraints;
+}
+
+async function changeShareResolution() {
+  const select = element("share-resolution");
+  const resolution = select.value;
+  const feedback = element("resolution-error");
+  feedback.hidden = true;
+  const session = host;
+  if (session?.track) {
+    select.disabled = true;
+    try {
+      await session.track.applyConstraints(videoConstraints(resolution, session.sourceKey));
+    } catch {
+      if (host === session) {
+        select.value = preferredResolution;
+        feedback.hidden = false;
+      }
+      return;
+    } finally {
+      if (host === session) select.disabled = false;
+    }
+    if (host !== session) return;
+    showCaptureDetails(session.stream, captureSources[session.sourceKey].label);
+  }
+  preferredResolution = resolution;
+  writeBrowserState(resolutionKey, resolution);
+}
+
+function updateSenderMode(sender) {
+  // Live selections and new viewer setup can update the same sender.
+  const previous = senderModeUpdates.get(sender) ?? Promise.resolve();
+  const update = previous.then(() => {
+    const parameters = sender.getParameters();
+    parameters.degradationPreference = degradationPreferences[preferredVideoMode];
+    return sender.setParameters(parameters);
+  }).catch(() => {
+    // Some browsers ignore or reject the preference.
+  });
+  senderModeUpdates.set(sender, update);
+  return update;
+}
+
+function changeVideoMode() {
+  preferredVideoMode = element("video-mode").value;
+  writeBrowserState(videoModeKey, preferredVideoMode);
+  const session = host;
+  if (!session?.track) return;
+  session.track.contentHint = preferredVideoMode;
+  for (const peer of session.peers.values()) {
+    const sender = peer.pc.getSenders().find((candidate) => candidate.track === session.track);
+    if (sender) updateSenderMode(sender);
+  }
+  updateFallbackMode(session);
+}
+
 function setShareActions({ hidden, disabled }) {
   element("share-actions").hidden = hidden;
   element("start-screen").disabled = disabled;
   element("start-camera").disabled = disabled;
+  element("start-obs").disabled = disabled;
   element("include-audio").disabled = disabled;
 }
 
 function viewerCount(session) {
-  const count = Array.from(session.peers.values()).filter(({ pc }) => pc.connectionState === "connected").length;
+  const direct = Array.from(session.peers.values()).filter(({ pc }) => pc.connectionState === "connected").length;
+  const relayed = session.fallback?.room?.remoteParticipants.size ?? 0;
+  const count = direct + relayed;
   element("viewers").textContent = count + (count === 1 ? " viewer" : " viewers");
 }
 
@@ -61,38 +197,89 @@ function retryable(error) {
   return !error.status || error.status >= 500 || error.status === 408 || error.status === 429;
 }
 
-function stopSharing(message = "") {
-  const session = host;
-  host = undefined;
-  if (session) {
-    clearTimeout(session.copyTimer);
-    if (session.path) {
-      const deadline = setTimeout(() => session.controller.abort(), 2000);
-      fetch(session.path, { method: "DELETE", headers: auth(session.token), keepalive: true })
-        .catch(() => {})
-        .finally(() => {
-          clearTimeout(deadline);
-          session.controller.abort();
-        });
-    } else {
-      session.controller.abort();
-    }
-    for (const peer of session.peers.values()) peer.close();
-    for (const track of session.stream?.getTracks() ?? []) track.stop();
-    if (session.stream) element("include-audio").checked = false;
+function showShareLink() {
+  const copy = element("copy");
+  clearTimeout(copyTimers.get(copy));
+  const id = presenterRoom?.id;
+  element("share-link").value = id ? new URL("/watch/" + id, window.location.origin).href : "";
+  copy.disabled = !id;
+  copy.textContent = "Copy";
+}
+
+function showOBSSettings(settings) {
+  const active = Boolean(settings);
+  element("obs-settings").hidden = !active;
+  element("resolution-field").hidden = active;
+  element("video-mode-field").hidden = active;
+  element("obs-server").value = settings?.server ?? "";
+  element("obs-token").value = settings?.token ?? "";
+  element("preview-message").textContent = active ? "Preview your stream in OBS" : "Your video will appear here";
+  if (active) {
+    setShareActions({ hidden: true, disabled: false });
+    status("host-state", "OBS ready", "pending");
+    element("capture-details").textContent = "OBS";
+    element("new-link").hidden = true;
+    showShareLink();
   }
+}
+
+function showPresenterIdle(message = "") {
+  const paused = Boolean(presenterRoom);
+  showOBSSettings(null);
   preview(null);
-  status("host-state", "Idle");
+  status("host-state", paused ? "Paused" : "Idle");
   setShareActions({ hidden: false, disabled: false });
+  element("share-resolution").value = preferredResolution;
+  element("share-resolution").disabled = false;
+  element("resolution-error").hidden = true;
+  element("start-screen").textContent = presenterRoom?.source === "screen" ? "Resume screen share" : "Share screen";
+  element("start-camera").textContent = presenterRoom?.source === "camera" ? "Resume camera share" : "Share camera";
+  element("start-obs").hidden = !obsEnabled;
+  element("resume-hint").hidden = !paused;
+  element("new-link").hidden = !paused;
   element("stop").hidden = true;
-  element("share-link").value = "";
-  element("copy").disabled = true;
-  element("copy").textContent = "Copy";
+  showShareLink();
   showHostMessage(message);
 }
 
-async function startSharing(source) {
-  if (host) return;
+function disconnectPresenter(endRoom = false) {
+  const session = host;
+  host = undefined;
+  if (endRoom && session?.room) {
+    const request = new AbortController();
+    const deadline = setTimeout(() => request.abort(), 2000);
+    pendingStop = fetch("/api/rooms/" + session.room.id, {
+      method: "DELETE",
+      headers: presenterHeaders(session),
+      signal: request.signal,
+      keepalive: true,
+    }).catch(() => {}).finally(() => {
+      clearTimeout(deadline);
+      session.controller.abort();
+    });
+  } else {
+    session?.controller.abort();
+  }
+  for (const peer of session?.peers.values() ?? []) peer.close();
+  if (session) stopFallbackPublisher(session);
+  for (const track of session?.stream?.getTracks() ?? []) track.stop();
+}
+
+function stopSharing() {
+  disconnectPresenter(true);
+  showPresenterIdle();
+}
+
+function useNewLink() {
+  if (host || obsBusy || presenterRoom?.obsActive) return;
+  rememberPresenter(null);
+  restoreAudioChoice();
+  showPresenterIdle();
+}
+
+async function startSharing(sourceKey) {
+  if (host || obsBusy || presenterRoom?.obsActive) return;
+  const source = captureSources[sourceKey];
   if (!window.isSecureContext) {
     showHostMessage("Sharing requires HTTPS or localhost.");
     return;
@@ -107,17 +294,23 @@ async function startSharing(source) {
   }
 
   const includeAudio = element("include-audio").checked;
-  const session = { controller: new AbortController(), peers: new Map() };
+  const session = {
+    controller: new AbortController(), peers: new Map(), room: presenterRoom,
+    presenterID: crypto.randomUUID(), sourceKey, includeAudio,
+  };
   host = session;
   setShareActions({ hidden: false, disabled: true });
+  element("share-resolution").disabled = true;
+  element("resolution-error").hidden = true;
+  element("new-link").hidden = true;
   showHostMessage("");
   status("host-state", source.prompt, "pending");
   try {
     const options = {
-      video: { frameRate: { ideal: captureFPS }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      video: videoConstraints(preferredResolution, sourceKey),
       audio: includeAudio,
     };
-    if (source === captureSources.screen) {
+    if (sourceKey === "screen") {
       options.selfBrowserSurface = "exclude";
       if (includeAudio) {
         options.systemAudio = "include";
@@ -131,7 +324,7 @@ async function startSharing(source) {
     }
     session.stream = stream;
     session.track = stream.getVideoTracks()[0];
-    session.track.contentHint = source.hint;
+    session.track.contentHint = preferredVideoMode;
     session.track.addEventListener("ended", () => {
       if (host === session) stopSharing();
     });
@@ -142,6 +335,7 @@ async function startSharing(source) {
     viewerCount(session);
     status("host-state", "Starting", "pending");
     setShareActions({ hidden: true, disabled: true });
+    element("share-resolution").disabled = false;
     element("stop").hidden = false;
 
     await reconnect(session.controller.signal, (connected) => connectHost(session, connected), (error) => {
@@ -153,44 +347,117 @@ async function startSharing(source) {
   } catch (error) {
     if (host === session) {
       let message = error.name === "NotAllowedError" ? source.denied : error.message;
-      if (session.stream && retryable(error)) message = "The connection could not be restored. Start sharing again to open a new room.";
-      stopSharing(message);
+      if (error.name === "OverconstrainedError") {
+        message = "This source can’t start at that resolution. Try another size.";
+      } else if (error.status === 404) {
+        rememberPresenter(null);
+        message = "That share is no longer available. Start a new share to get a new link.";
+      } else if (error.status === 410) {
+        message = "Sharing stopped. Resume to use the saved link again.";
+      } else if (session.stream && retryable(error)) {
+        message = presenterRoom
+          ? "The connection could not be restored. Resume sharing to use the same link."
+          : "The connection could not be restored. Try starting the share again.";
+      }
+      disconnectPresenter();
+      showPresenterIdle(message);
     }
+  }
+}
+
+async function setupOBS() {
+  if (!obsEnabled || host || obsBusy) return;
+  obsBusy = true;
+  setShareActions({ hidden: false, disabled: true });
+  status("host-state", "Setting up OBS", "pending");
+  showHostMessage("");
+  try {
+    await pendingStop;
+    const room = presenterRoom ?? await (await request("/api/rooms", {
+      method: "POST", signal: AbortSignal.timeout(10_000),
+    })).json();
+    const response = await request("/api/rooms/" + room.id + "/obs", {
+      method: "POST", headers: auth(room.token), signal: AbortSignal.timeout(12_000),
+    });
+    const settings = await response.json();
+    rememberPresenter({ ...room, source: "obs", obsActive: true });
+    showOBSSettings(settings);
+  } catch (error) {
+    showPresenterIdle(error.message || "Could not set up OBS sharing.");
+  } finally {
+    obsBusy = false;
+  }
+}
+
+async function stopOBS() {
+  if (!presenterRoom?.obsActive || obsBusy) return;
+  obsBusy = true;
+  const stop = element("stop-obs");
+  stop.disabled = true;
+  showHostMessage("");
+  try {
+    await request("/api/rooms/" + presenterRoom.id + "/obs", {
+      method: "DELETE", headers: auth(presenterRoom.token), signal: AbortSignal.timeout(12_000),
+    });
+    rememberPresenter({ ...presenterRoom, obsActive: false });
+    showPresenterIdle();
+  } catch (error) {
+    showHostMessage(error.message || "Could not turn off OBS sharing.");
+  } finally {
+    obsBusy = false;
+    stop.disabled = false;
   }
 }
 
 async function connectHost(session, connected) {
   const signal = session.controller.signal;
-  if (!session.path) {
+  await pendingStop;
+  if (signal.aborted || host !== session) return;
+  if (!session.room) {
     const attempt = linkedController(signal);
     const deadline = setTimeout(() => attempt.abort(), 15_000);
     try {
       const response = await request("/api/rooms", { method: "POST", signal: attempt.signal });
       const { id, token } = await response.json();
       if (host !== session) return;
-      session.id = id;
-      session.path = "/api/rooms/" + id;
-      session.token = token;
+      session.room = { id, token, source: session.sourceKey, includeAudio: session.includeAudio };
+      rememberPresenter(session.room);
     } finally {
       clearTimeout(deadline);
       attempt.abort();
     }
   }
+  const starting = !session.started;
   try {
-    await receiveEvents(session.path + "/host", { headers: auth(session.token), signal }, (event) => {
+    await receiveEvents("/api/rooms/" + session.room.id + "/host", {
+      method: starting ? "POST" : "GET", headers: presenterHeaders(session), signal,
+    }, (event) => {
       if (host !== session) return;
       if (event.type === "ready") {
         connected();
         session.iceServers = event.iceServers ?? [];
-        element("share-link").value = new URL("/watch/" + session.id, window.location.origin).href;
-        element("copy").disabled = false;
+        if (starting) {
+          session.started = true;
+          session.room = { ...session.room, source: session.sourceKey, includeAudio: session.includeAudio };
+          rememberPresenter(session.room);
+        }
+        showShareLink();
         status("host-state", "Live", "live");
       } else if (event.type === "ended") {
-        stopSharing();
+        disconnectPresenter();
+        showPresenterIdle();
+      } else if (event.type === "replaced") {
+        disconnectPresenter();
+        showPresenterIdle("This share was resumed in another tab.");
       } else if (event.type === "viewer-joined") {
         offerToViewer(session, event.peer).catch(() => removeViewer(session, event.peer));
       } else if (event.type === "viewer-left") {
         removeViewer(session, event.peer);
+        const fallback = session.fallback;
+        if (fallback?.viewers.delete(event.peer) && !fallback.viewers.size) stopFallbackPublisher(session);
+      } else if (event.type === "fallback") {
+        removeViewer(session, event.peer);
+        startFallbackPublisher(session, event.peer, event.sfu);
       } else {
         session.peers.get(event.peer)?.receive(event).catch(() => removeViewer(session, event.peer));
       }
@@ -198,6 +465,7 @@ async function connectHost(session, connected) {
   } finally {
     for (const peer of session.peers.values()) peer.close();
     session.peers.clear();
+    stopFallbackPublisher(session);
   }
 }
 
@@ -207,8 +475,43 @@ function removeViewer(session, id) {
   if (host === session) viewerCount(session);
 }
 
+function stopFallbackPublisher(session) {
+  session.fallback?.controller.abort();
+  session.fallback = undefined;
+  if (host === session) viewerCount(session);
+}
+
+function updateFallbackMode(session) {
+  const publications = session.fallback?.room?.localParticipant.videoTrackPublications.values() ?? [];
+  for (const publication of publications) {
+    const sender = publication.track?.sender;
+    if (sender) updateSenderMode(sender);
+  }
+}
+
+function startFallbackPublisher(session, viewer, access) {
+  if (session.fallback) {
+    session.fallback.viewers.add(viewer);
+    return;
+  }
+  const controller = linkedController(session.controller.signal);
+  const fallback = { controller, viewers: new Set([viewer]) };
+  session.fallback = fallback;
+  const onChange = () => { if (host === session) viewerCount(session); };
+  import("./sfu.js").then(({ publishFallback }) =>
+    publishFallback(access, controller.signal, session.stream, session.sourceKey, onChange),
+  ).then((room) => {
+    if (session.fallback !== fallback) return;
+    fallback.room = room;
+    updateFallbackMode(session);
+    onChange();
+  }).catch(() => {
+    if (session.fallback === fallback) stopFallbackPublisher(session);
+  });
+}
+
 async function offerToViewer(session, id) {
-  const send = signalingPost(session.path, session.token, id, session.controller.signal);
+  const send = signalingPost("/api/rooms/" + session.room.id, session.room.token, id, session.controller.signal);
   const peer = new PeerLink(session.iceServers, send, () => removeViewer(session, id));
   session.peers.set(id, peer);
   const { pc } = peer;
@@ -226,33 +529,30 @@ async function offerToViewer(session, id) {
     pc.addTransceiver(track, { direction: "sendonly", streams: [session.stream] });
   }
   await pc.setLocalDescription(await pc.createOffer());
-  const parameters = sender.getParameters();
-  parameters.degradationPreference = "maintain-resolution";
-  // Older browsers may ignore or reject this preference.
-  await sender.setParameters(parameters).catch(() => {});
+  await updateSenderMode(sender);
   if (!peer.closed) await peer.publishDescription();
 }
 
-async function copyLink() {
-  const session = host;
-  const input = element("share-link");
+async function copyField(inputID, buttonID) {
+  const input = element(inputID);
+  const button = element(buttonID);
+  const value = input.value;
   try {
-    await navigator.clipboard.writeText(input.value);
-    if (host !== session) return;
-    element("copy").textContent = "Copied";
-    clearTimeout(session.copyTimer);
-    session.copyTimer = setTimeout(() => {
-      if (host === session) element("copy").textContent = "Copy";
-    }, 1800);
+    await navigator.clipboard.writeText(value);
+    if (input.value !== value) return;
+    button.textContent = "Copied";
+    clearTimeout(copyTimers.get(button));
+    copyTimers.set(button, setTimeout(() => { button.textContent = "Copy"; }, 1800));
   } catch {
     input.select();
-    showHostMessage("Press Ctrl+C or ⌘C to copy the selected link.");
+    showHostMessage("Press Ctrl+C or ⌘C to copy the selected value.");
   }
 }
 
 function endWatching(label, message, retry = true) {
   const session = watch;
   watch = undefined;
+  if (label === "Ended") writeState(viewerKey, null);
   session?.controller.abort();
   session?.peer?.close();
   clearTimeout(session?.deadline);
@@ -274,7 +574,7 @@ function endWatching(label, message, retry = true) {
 async function startWatching() {
   if (watch) return;
   const id = watchPath?.[1];
-  if (!id || !/^[A-Za-z0-9_-]{24}$/.test(id)) {
+  if (!id || !roomIDPattern.test(id)) {
     endWatching("Unavailable", "This viewing link is invalid.", false);
     return;
   }
@@ -283,7 +583,7 @@ async function startWatching() {
     return;
   }
   const path = "/api/rooms/" + id;
-  const session = { controller: new AbortController() };
+  const session = { controller: new AbortController(), id, joined: readState(viewerKey) === id };
   watch = session;
   const firstJoinDeadline = performance.now() + 8000;
   status("viewer-state", "Connecting", "pending");
@@ -305,11 +605,51 @@ async function startWatching() {
     });
   } catch (error) {
     if (watch !== session) return;
-    if (error.status === 410) endWatching("Ended", "The presenter ended this share.", false);
+    if (error.status === 410) endWatching("Ended", "The presenter stopped sharing.");
     else if (!retryable(error) && error.status !== 404) endWatching("Unavailable", error.message);
     else if (!session.joined && error.status === 404) endWatching("Unavailable", error.message);
     else endWatching("Disconnected", "The connection could not be restored.");
   }
+}
+
+function playRemoteTrack(session, signal, track, receiver, fail) {
+  if (signal.aborted) return;
+  if (receiver && "jitterBufferTarget" in receiver) receiver.jitterBufferTarget = 25;
+  const media = session.media;
+  media.addTrack(track);
+  if (track.kind === "audio") {
+    refreshViewerAudio();
+    track.addEventListener("ended", refreshViewerAudio, { signal });
+    return;
+  }
+  const video = element("remote-video");
+  video.srcObject = media;
+  video.hidden = false;
+  video.play().catch((error) => {
+    if (signal.aborted || session.media !== media) return;
+    if (error.name === "NotAllowedError" && !video.muted) {
+      mutePlayback(true);
+      video.play().catch(() => { if (!signal.aborted && session.media === media) fail(); });
+    } else {
+      fail();
+    }
+  });
+}
+
+function showViewerWaiting(session, message) {
+  session.media = new MediaStream();
+  const video = element("remote-video");
+  video.srcObject = null;
+  video.hidden = true;
+  session.stopStats?.();
+  session.stopStats = undefined;
+  session.played = false;
+  refreshViewerAudio();
+  element("viewer-placeholder").hidden = false;
+  element("viewer-message").textContent = message;
+  element("playback-details").textContent = "Waiting for video";
+  element("fullscreen").disabled = true;
+  status("viewer-state", "Connecting", "pending");
 }
 
 async function connectViewer(session, path, connected) {
@@ -323,41 +663,62 @@ async function connectViewer(session, path, connected) {
   try {
     await receiveEvents(path + "/watch", { signal }, async (event) => {
       if (signal.aborted) return;
-      if (event.type === "ready") {
+      if (event.type === "obs") {
         session.joined = true;
+        writeState(viewerKey, session.id);
+        const waiting = "Waiting for OBS to start streaming…";
+        showViewerWaiting(session, waiting);
+        import("./sfu.js").then(({ watchSFU }) =>
+          watchSFU(event.sfu, signal,
+            (track, receiver) => playRemoteTrack(session, signal, track, receiver, fail),
+            (track) => {
+              if (signal.aborted) return;
+              session.media.removeTrack(track);
+              if (track.kind === "video") showViewerWaiting(session, waiting);
+              else refreshViewerAudio();
+            }, fail),
+        ).then(() => {
+          if (signal.aborted) return;
+          clearTimeout(session.deadline);
+          connected();
+        }).catch(fail);
+      } else if (event.type === "ready") {
+        session.joined = true;
+        writeState(viewerKey, session.id);
         const send = signalingPost(path, event.token, event.peer, signal);
         const peer = new PeerLink(event.iceServers ?? [], send, fail);
         session.peer = peer;
-        peer.pc.ontrack = ({ track, receiver }) => {
-          if (signal.aborted) return;
-          if ("jitterBufferTarget" in receiver) receiver.jitterBufferTarget = 25;
-          session.media.addTrack(track);
-          if (track.kind === "audio") {
-            refreshViewerAudio();
-            track.addEventListener("ended", refreshViewerAudio);
+        const mediaFailure = () => {
+          if (signal.aborted || session.peer !== peer) return;
+          if (!event.fallback) {
+            fail();
             return;
           }
-          const video = element("remote-video");
-          video.srcObject = session.media;
-          video.hidden = false;
-          video.play().catch((error) => {
-            if (signal.aborted) return;
-            if (error.name === "NotAllowedError" && !video.muted) {
-              mutePlayback(true);
-              video.play().catch(fail);
-            } else {
-              fail();
-            }
-          });
+          peer.close();
+          session.peer = undefined;
+          showViewerWaiting(session, "Connecting through the media server…");
+          clearTimeout(session.deadline);
+          session.deadline = setTimeout(fail, 25_000);
+          Promise.all([send("fallback", {}).then((response) => response.json()), import("./sfu.js")])
+            .then(([access, { watchSFU }]) =>
+              watchSFU(access, signal,
+                (track, receiver) => playRemoteTrack(session, signal, track, receiver, fail),
+                (track) => { if (track.kind === "video" && session.played) fail(); }, fail),
+            ).catch(fail);
+        };
+        clearTimeout(session.deadline);
+        session.deadline = setTimeout(mediaFailure, 25_000);
+        peer.pc.ontrack = ({ track, receiver }) => {
+          if (session.peer === peer) playRemoteTrack(session, signal, track, receiver, fail);
         };
         peer.pc.onconnectionstatechange = () => {
-          if (signal.aborted) return;
+          if (signal.aborted || session.peer !== peer) return;
           const state = peer.pc.connectionState;
-          if (state === "failed") fail();
+          if (state === "failed") mediaFailure();
           if (state === "disconnected" && session.played) {
             status("viewer-state", "Reconnecting", "pending");
             clearTimeout(session.deadline);
-            session.deadline = setTimeout(fail, 12_000);
+            session.deadline = setTimeout(mediaFailure, 12_000);
           }
           if (state === "connected" && session.played) {
             clearTimeout(session.deadline);
@@ -365,13 +726,17 @@ async function connectViewer(session, path, connected) {
           }
         };
       } else if (event.type === "ended") {
-        endWatching("Ended", "The presenter ended this share.", false);
-      } else {
-        await session.peer.receive(event);
-        if (event.type === "offer" && !signal.aborted) {
-          const peer = session.peer;
-          await peer.pc.setLocalDescription(await peer.pc.createAnswer());
-          await peer.publishDescription();
+        endWatching("Ended", "The presenter stopped sharing.");
+      } else if (session.peer) {
+        const peer = session.peer;
+        try {
+          await peer.receive(event);
+          if (event.type === "offer" && !signal.aborted && session.peer === peer) {
+            await peer.pc.setLocalDescription(await peer.pc.createAnswer());
+            if (session.peer === peer) await peer.publishDescription();
+          }
+        } catch (error) {
+          if (session.peer === peer && !signal.aborted) throw error;
         }
       }
     });
@@ -490,9 +855,45 @@ if (watchPath) {
   startWatching();
 } else {
   element("host").hidden = false;
-  element("start-screen").addEventListener("click", () => startSharing(captureSources.screen));
-  element("start-camera").addEventListener("click", () => startSharing(captureSources.camera));
-  element("stop").addEventListener("click", () => stopSharing());
-  element("copy").addEventListener("click", copyLink);
-  window.addEventListener("pagehide", () => stopSharing());
+  const savedResolution = readBrowserState(resolutionKey);
+  if (typeof savedResolution === "string" && Object.hasOwn(resolutionWidths, savedResolution)) {
+    preferredResolution = savedResolution;
+  }
+  const savedVideoMode = readBrowserState(videoModeKey);
+  if (typeof savedVideoMode === "string" && Object.hasOwn(degradationPreferences, savedVideoMode)) {
+    preferredVideoMode = savedVideoMode;
+  }
+  element("video-mode").value = preferredVideoMode;
+  element("video-mode").addEventListener("change", changeVideoMode);
+  element("share-resolution").addEventListener("change", changeShareResolution);
+  element("preview").addEventListener("resize", () => {
+    if (host?.stream) showCaptureDetails(host.stream, captureSources[host.sourceKey].label);
+  });
+  rememberPresenter(savedPresenter());
+  restoreAudioChoice();
+  showPresenterIdle();
+  element("start-screen").addEventListener("click", () => startSharing("screen"));
+  element("start-camera").addEventListener("click", () => startSharing("camera"));
+  element("start-obs").addEventListener("click", setupOBS);
+  element("stop-obs").addEventListener("click", stopOBS);
+  element("copy-obs-server").addEventListener("click", () => copyField("obs-server", "copy-obs-server"));
+  element("copy-obs-token").addEventListener("click", () => copyField("obs-token", "copy-obs-token"));
+  element("stop").addEventListener("click", stopSharing);
+  element("copy").addEventListener("click", () => copyField("share-link", "copy"));
+  element("new-link").addEventListener("click", useNewLink);
+  window.addEventListener("storage", ({ key }) => {
+    if (key === presenterKey && !host && !obsBusy) {
+      presenterRoom = savedPresenter();
+      restoreAudioChoice();
+      showPresenterIdle();
+      if (presenterRoom?.obsActive) setupOBS();
+    }
+  });
+  window.addEventListener("pagehide", () => disconnectPresenter());
+  window.addEventListener("pageshow", ({ persisted }) => {
+    if (!persisted) return;
+    showPresenterIdle();
+    if (presenterRoom?.obsActive) setupOBS();
+  });
+  if (presenterRoom?.obsActive) setupOBS();
 }
