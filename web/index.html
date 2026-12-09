@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111319">
+  <meta name="description" content="Share your screen or camera live with a link.">
+  <title>VibeShare</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="/" class="brand"><span class="brand-icon" aria-hidden="true"></span>VibeShare</a>
+    </div>
+  </header>
+  <main class="container">
+    <section id="host" aria-labelledby="host-title" hidden>
+      <h1 id="host-title">Share live video.</h1>
+      <p class="intro">Share your screen, a window, a tab, or your camera with a link.</p>
+      <div class="workspace">
+        <section class="panel" aria-labelledby="preview-title">
+          <div class="panel-header">
+            <h2 id="preview-title">Your preview</h2>
+            <span id="host-state" class="status" role="status">Idle</span>
+          </div>
+          <div class="stage">
+            <div id="preview-placeholder" class="placeholder">
+              <span class="display-icon" aria-hidden="true"></span>
+              <p>Your video will appear here</p>
+            </div>
+            <video id="preview" autoplay muted playsinline hidden aria-label="Local video preview"></video>
+          </div>
+          <div class="panel-footer">
+            <span id="capture-details">Video preview</span>
+            <span id="viewers" hidden>0 viewers</span>
+          </div>
+        </section>
+        <section class="panel controls" aria-labelledby="session-title">
+          <h2 id="session-title">Your session</h2>
+          <div id="share-actions" class="share-actions">
+            <button type="button" class="primary" id="start-screen">Share screen</button>
+            <button type="button" class="secondary" id="start-camera">Share camera</button>
+            <label class="audio-option">
+              <input id="include-audio" type="checkbox" aria-describedby="audio-hint">
+              Include audio
+            </label>
+            <p class="hint" id="audio-hint">Screen audio when available, or microphone with camera.</p>
+          </div>
+          <button type="button" class="stop" id="stop" hidden>Stop sharing</button>
+          <div class="link-section">
+            <label for="share-link">Viewing link</label>
+            <div class="link-field">
+              <input id="share-link" type="text" readonly placeholder="Start sharing to get a link" spellcheck="false">
+              <button type="button" id="copy" disabled>Copy</button>
+            </div>
+            <p class="hint">Anyone with the link can watch while you’re sharing.</p>
+          </div>
+          <p class="notice" id="host-message" role="status" hidden></p>
+        </section>
+      </div>
+    </section>
+    <section id="viewer" aria-labelledby="viewer-title" hidden>
+      <h1 id="viewer-title">Watch live.</h1>
+      <div class="panel player" id="player">
+        <div class="panel-header">
+          <h2>Shared video</h2>
+          <span id="viewer-state" class="status" role="status">Connecting</span>
+        </div>
+        <div class="stage">
+          <div id="viewer-placeholder" class="placeholder">
+            <span class="display-icon" aria-hidden="true"></span>
+            <p id="viewer-message" role="status">Connecting to the presenter…</p>
+            <button type="button" id="retry" hidden>Try again</button>
+          </div>
+          <video id="remote-video" autoplay muted playsinline hidden aria-label="Shared video"></video>
+        </div>
+        <div class="panel-footer">
+          <span id="playback-details">Waiting for video</span>
+          <div class="viewer-actions">
+            <span id="viewer-audio-status" hidden>No audio shared</span>
+            <div class="audio-controls" id="audio-controls" hidden>
+              <button type="button" id="toggle-audio">Unmute</button>
+              <label class="volume-control" id="volume-control">
+                Volume
+                <input id="volume" type="range" min="0" max="100" value="80">
+              </label>
+              <span id="device-volume" hidden>Use device volume</span>
+            </div>
+            <button type="button" id="fullscreen" disabled>Fullscreen</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <noscript>Enable JavaScript to share or watch live video.</noscript>
+  </main>
+</body>
+</html>
