@@ -2,6 +2,7 @@
   "name": "vibeshare",
   "private": true,
   "dependencies": {
+    "@jitsi/rnnoise-wasm": "0.2.1",
     "livekit-client": "2.26.3"
   }
 }

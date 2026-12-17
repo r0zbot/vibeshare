@@ -4,3 +4,5 @@
 /node_modules/
 /web/livekit.js
 /web/livekit-LICENSE.txt
+/web/rnnoise.js
+/web/rnnoise-wasm-LICENSE.txt

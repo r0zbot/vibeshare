@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"flag"
 	"io/fs"
 	"log"
@@ -41,9 +43,14 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	assetPath, err := versionedAssetPath(assets)
+	if err != nil {
+		log.Fatal(err)
+	}
 	if obsEnabled {
 		index = bytes.Replace(index, []byte(`data-obs="false"`), []byte(`data-obs="true"`), 1)
 	}
+	index = bytes.ReplaceAll(index, []byte("/assets/"), []byte(assetPath))
 	page := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
@@ -53,7 +60,9 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", page)
 	mux.HandleFunc("GET /watch/{room}", page)
-	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServerFS(assets)))
+	staticFiles := http.FileServerFS(assets)
+	mux.Handle("GET "+assetPath, http.StripPrefix(assetPath, staticFiles))
+	mux.Handle("GET /assets/", http.StripPrefix("/assets/", staticFiles))
 	mux.HandleFunc("POST /api/rooms", app.createRoom)
 	mux.HandleFunc("POST /api/rooms/{room}/host", app.hostEvents)
 	mux.HandleFunc("GET /api/rooms/{room}/host", app.hostEvents)
@@ -79,6 +88,29 @@ func main() {
 	log.Fatal(server.ListenAndServe())
 }
 
+func versionedAssetPath(assets fs.FS) (string, error) {
+	// A shared prefix keeps relative imports and styles on the same release.
+	digest := sha256.New()
+	err := fs.WalkDir(assets, ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := fs.ReadFile(assets, path)
+		if err != nil {
+			return err
+		}
+		contentDigest := sha256.Sum256(content)
+		digest.Write([]byte(path))
+		digest.Write([]byte{0})
+		digest.Write(contentDigest[:])
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return "/assets/" + hex.EncodeToString(digest.Sum(nil)[:12]) + "/", nil
+}
+
 func stunServers() []iceServer {
 	raw, exists := os.LookupEnv("STUN_URLS")
 	if !exists {
@@ -99,7 +131,7 @@ func stunServers() []iceServer {
 }
 
 func withHeaders(next http.Handler, sfu sfuConfig) http.Handler {
-	policy := "default-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+	policy := "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
 	if sfu.url != "" {
 		policy += "; connect-src 'self' " + sfu.url + " " + sfu.origin
 	}

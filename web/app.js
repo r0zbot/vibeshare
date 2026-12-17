@@ -1,12 +1,14 @@
 import { PeerLink, auth, linkedController, receiveEvents, reconnect, request, signalingPost } from "./rtc.js";
+import { createAudioMixer } from "./audio.js";
 
 const element = (id) => document.getElementById(id);
-const captureFPS = 60;
+const noVideoCap = -1;
+const idealCaptureFrameRate = 60;
 const resolutionWidths = { 480: 854, 720: 1280, 1080: 1920, 1440: 2560, 2160: 3840 };
 const defaultResolution = "1080";
 const degradationPreferences = { motion: "maintain-framerate", detail: "maintain-resolution" };
 const defaultVideoMode = "motion";
-const senderModeUpdates = new WeakMap();
+const senderUpdates = new WeakMap();
 const captureSources = {
   screen: {
     method: "getDisplayMedia",
@@ -18,7 +20,7 @@ const captureSources = {
     method: "getUserMedia",
     label: "Camera",
     prompt: "Opening camera",
-    denied: "Allow camera access and microphone access if you selected audio.",
+    denied: "Allow camera access to share video.",
   },
 };
 const watchPath = window.location.pathname.match(/^\/watch\/([^/]+)$/);
@@ -27,6 +29,12 @@ const presenterKey = "vibeshare.presenter";
 const viewerKey = "vibeshare.viewer";
 const resolutionKey = "vibeshare.resolution";
 const videoModeKey = "vibeshare.videoMode";
+const frameRateKey = "vibeshare.frameRate";
+const bitrateKey = "vibeshare.bitrateMbps";
+const microphoneKey = "vibeshare.microphone";
+const shareMicrophoneKey = "vibeshare.shareMicrophone";
+const audioLevelsKey = "vibeshare.audioLevels";
+const micNoiseKey = "vibeshare.micNoise";
 const obsEnabled = document.body.dataset.obs === "true";
 const copyTimers = new WeakMap();
 let host;
@@ -35,6 +43,10 @@ let presenterRoom;
 let obsBusy = false;
 let preferredResolution = defaultResolution;
 let preferredVideoMode = defaultVideoMode;
+let preferredFrameRate;
+let preferredBitrate;
+let microphoneChoice = "default";
+let loadingMicrophones = false;
 let pendingStop;
 
 function readState(key, storage = "sessionStorage") {
@@ -82,6 +94,87 @@ function restoreAudioChoice() {
   option.checked = typeof presenterRoom?.includeAudio === "boolean" ? presenterRoom.includeAudio : option.defaultChecked;
 }
 
+function updateAudioLevels(remember = false) {
+  const levels = {};
+  for (const input of ["application", "microphone"]) {
+    const slider = element(input + "-level");
+    slider.disabled = Boolean(host?.audioPrepared && !host.mixer)
+      || (input === "microphone" && !element("share-microphone").checked);
+    levels[input] = slider.valueAsNumber / 100;
+    element(input + "-level-value").value = slider.value + "%";
+  }
+  host?.mixer?.setLevels(levels);
+  element("audio-mode-hint").hidden = !host?.audioPrepared || host.advancedAudio;
+  if (remember) writeBrowserState(audioLevelsKey, levels);
+}
+
+function updateMicNoise(remember = false) {
+  const session = host;
+  const toggle = element("mic-noise");
+  const slider = element("mic-noise-strength");
+  const strength = slider.valueAsNumber / 100;
+  toggle.disabled = !element("share-microphone").checked || Boolean(session?.audioPrepared && !session.hasMicrophone);
+  slider.disabled = toggle.disabled || !toggle.checked;
+  element("mic-noise-strength-value").value = slider.value + "%";
+  if (remember) writeBrowserState(micNoiseKey, { enabled: toggle.checked, strength });
+
+  const feedback = element("mic-noise-status");
+  const report = (message) => {
+    if (host !== session) return;
+    feedback.textContent = message;
+    feedback.hidden = !message;
+  };
+  const amount = toggle.checked ? strength : 0;
+  if (!session?.hasMicrophone) report("");
+  else if (session.mixer) session.mixer.setNoiseSuppression(amount, report);
+  else report(amount ? "Noise suppression is unavailable in this browser." : "");
+}
+
+function showMicrophoneMessage(message) {
+  const feedback = element("microphone-message");
+  feedback.textContent = message;
+  feedback.hidden = !message;
+}
+
+async function refreshMicrophones() {
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  const select = element("microphone");
+  const microphones = devices.filter(({ kind, deviceId }) =>
+    kind === "audioinput" && deviceId && !["default", "communications"].includes(deviceId));
+  for (const option of select.querySelectorAll("[data-device]")) option.remove();
+  for (const [index, device] of microphones.entries()) {
+    const option = new Option(device.label || "Microphone " + (index + 1), "device:" + device.deviceId);
+    option.dataset.device = "";
+    select.add(option);
+  }
+  if (microphoneChoice.startsWith("device:") && !Array.from(select.options).some(({ value }) => value === microphoneChoice)) {
+    const option = new Option("Previously selected microphone", microphoneChoice);
+    option.dataset.device = "";
+    select.add(option);
+  }
+  select.value = microphoneChoice;
+  element("show-microphones").hidden = microphones.some(({ label }) => label);
+}
+
+async function showMicrophones() {
+  if (loadingMicrophones || host || !element("share-microphone").checked) return;
+  loadingMicrophones = true;
+  const button = element("show-microphones");
+  button.disabled = true;
+  showMicrophoneMessage("");
+  let permissionStream;
+  try {
+    permissionStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    await refreshMicrophones();
+  } catch {
+    showMicrophoneMessage("Allow microphone access to list your devices.");
+  } finally {
+    permissionStream?.getTracks().forEach((track) => track.stop());
+    loadingMicrophones = false;
+    updateMicrophoneSelection();
+  }
+}
+
 function presenterHeaders(session) {
   return { ...auth(session.room.token), "X-VibeShare-Presenter": session.presenterID };
 }
@@ -113,11 +206,11 @@ function showCaptureDetails(stream, label) {
     : label ?? "Video preview";
 }
 
-function videoConstraints(resolution, sourceKey) {
+function videoConstraints(resolution, frameRate, sourceKey) {
   const width = resolutionWidths[resolution];
   const height = Number(resolution);
   const constraints = {
-    frameRate: { ideal: captureFPS },
+    frameRate: frameRate === noVideoCap ? { ideal: idealCaptureFrameRate } : { ideal: frameRate, max: frameRate },
     width: { ideal: width, max: width },
     height: { ideal: height, max: height },
   };
@@ -125,43 +218,100 @@ function videoConstraints(resolution, sourceKey) {
   return constraints;
 }
 
-async function changeShareResolution() {
-  const select = element("share-resolution");
-  const resolution = select.value;
-  const feedback = element("resolution-error");
+function setCaptureControlsDisabled(disabled) {
+  element("share-resolution").disabled = disabled;
+  element("frame-rate").disabled = disabled;
+}
+
+async function changeCaptureSettings() {
+  const resolutionInput = element("share-resolution");
+  const frameRateInput = element("frame-rate");
+  const resolution = resolutionInput.value;
+  const frameRate = frameRateInput.valueAsNumber;
+  const feedback = element("capture-error");
+  const frameRateError = element("frame-rate-error");
   feedback.hidden = true;
+  frameRateError.hidden = validVideoCap(frameRateInput, 1);
+  if (!frameRateError.hidden) {
+    frameRateInput.value = preferredFrameRate;
+    return;
+  }
+
   const session = host;
   if (session?.track) {
-    select.disabled = true;
+    setCaptureControlsDisabled(true);
     try {
-      await session.track.applyConstraints(videoConstraints(resolution, session.sourceKey));
+      await session.track.applyConstraints(videoConstraints(resolution, frameRate, session.sourceKey));
     } catch {
       if (host === session) {
-        select.value = preferredResolution;
+        resolutionInput.value = preferredResolution;
+        frameRateInput.value = preferredFrameRate;
+        feedback.textContent = "This source couldn’t use that resolution or frame rate.";
         feedback.hidden = false;
       }
       return;
     } finally {
-      if (host === session) select.disabled = false;
+      if (host === session) setCaptureControlsDisabled(false);
     }
     if (host !== session) return;
     showCaptureDetails(session.stream, captureSources[session.sourceKey].label);
   }
   preferredResolution = resolution;
+  preferredFrameRate = frameRate;
   writeBrowserState(resolutionKey, resolution);
+  writeBrowserState(frameRateKey, frameRate);
+  updateVideoSenders(session);
 }
 
-function updateSenderMode(sender) {
-  // Live selections and new viewer setup can update the same sender.
-  const previous = senderModeUpdates.get(sender) ?? Promise.resolve();
+function videoEncoding() {
+  const encoding = {};
+  if (preferredBitrate !== noVideoCap) encoding.maxBitrate = Math.round(preferredBitrate * 1_000_000);
+  if (preferredFrameRate !== noVideoCap) encoding.maxFramerate = preferredFrameRate;
+  return encoding;
+}
+
+function validVideoCap(input, minimum) {
+  return input.validity.valid && (input.valueAsNumber === noVideoCap || input.valueAsNumber >= minimum);
+}
+
+function changeBitrate() {
+  const input = element("video-bitrate");
+  const feedback = element("bitrate-error");
+  feedback.hidden = validVideoCap(input, 0.1);
+  if (!feedback.hidden) {
+    input.value = preferredBitrate;
+    return;
+  }
+  preferredBitrate = input.valueAsNumber;
+  writeBrowserState(bitrateKey, preferredBitrate);
+  updateVideoSenders(host);
+}
+
+function restoreVideoCap(id, key, minimum) {
+  const input = element(id);
+  const saved = readBrowserState(key);
+  if (typeof saved === "number") input.value = saved;
+  if (!validVideoCap(input, minimum)) input.value = input.defaultValue;
+  return input.valueAsNumber;
+}
+
+function updateVideoSender(sender) {
+  // Serialize live changes with the settings applied during viewer setup.
+  const previous = senderUpdates.get(sender) ?? Promise.resolve();
   const update = previous.then(() => {
     const parameters = sender.getParameters();
+    const encoding = videoEncoding();
+    for (const layer of parameters.encodings ?? []) {
+      delete layer.maxBitrate;
+      delete layer.maxFramerate;
+      Object.assign(layer, encoding);
+    }
     parameters.degradationPreference = degradationPreferences[preferredVideoMode];
     return sender.setParameters(parameters);
   }).catch(() => {
-    // Some browsers ignore or reject the preference.
+    // Some browsers reject sender updates or the sender may have closed.
   });
-  senderModeUpdates.set(sender, update);
+  senderUpdates.set(sender, update);
   return update;
 }
 
@@ -171,11 +321,22 @@ function changeVideoMode() {
   const session = host;
   if (!session?.track) return;
   session.track.contentHint = preferredVideoMode;
+  updateVideoSenders(session);
+}
+
+function updateVideoSenders(session) {
+  if (!session?.track) return;
   for (const peer of session.peers.values()) {
     const sender = peer.pc.getSenders().find((candidate) => candidate.track === session.track);
-    if (sender) updateSenderMode(sender);
+    if (sender) updateVideoSender(sender);
   }
-  updateFallbackMode(session);
+  updateFallbackSenders(session);
+}
+
+function updateMicrophoneSelection() {
+  const toggle = element("share-microphone");
+  element("microphone").disabled = toggle.disabled || !toggle.checked;
+  element("show-microphones").disabled = toggle.disabled || !toggle.checked || loadingMicrophones;
 }
 
 function setShareActions({ hidden, disabled }) {
@@ -184,6 +345,8 @@ function setShareActions({ hidden, disabled }) {
   element("start-camera").disabled = disabled;
   element("start-obs").disabled = disabled;
   element("include-audio").disabled = disabled;
+  element("share-microphone").disabled = disabled;
+  updateMicrophoneSelection();
 }
 
 function viewerCount(session) {
@@ -210,7 +373,9 @@ function showOBSSettings(settings) {
   const active = Boolean(settings);
   element("obs-settings").hidden = !active;
   element("resolution-field").hidden = active;
+  element("video-limits").hidden = active;
   element("video-mode-field").hidden = active;
+  element("audio-settings").hidden = active;
   element("obs-server").value = settings?.server ?? "";
   element("obs-token").value = settings?.token ?? "";
   element("preview-message").textContent = active ? "Preview your stream in OBS" : "Your video will appear here";
@@ -230,8 +395,12 @@ function showPresenterIdle(message = "") {
   status("host-state", paused ? "Paused" : "Idle");
   setShareActions({ hidden: false, disabled: false });
   element("share-resolution").value = preferredResolution;
-  element("share-resolution").disabled = false;
-  element("resolution-error").hidden = true;
+  element("frame-rate").value = preferredFrameRate;
+  element("video-bitrate").value = preferredBitrate;
+  setCaptureControlsDisabled(false);
+  element("capture-error").hidden = true;
+  element("frame-rate-error").hidden = true;
+  element("bitrate-error").hidden = true;
   element("start-screen").textContent = presenterRoom?.source === "screen" ? "Resume screen share" : "Share screen";
   element("start-camera").textContent = presenterRoom?.source === "camera" ? "Resume camera share" : "Share camera";
   element("start-obs").hidden = !obsEnabled;
@@ -245,6 +414,10 @@ function showPresenterIdle(message = "") {
 function disconnectPresenter(endRoom = false) {
   const session = host;
   host = undefined;
+  if (!watchPath) {
+    updateAudioLevels();
+    updateMicNoise();
+  }
   if (endRoom && session?.room) {
     const request = new AbortController();
     const deadline = setTimeout(() => request.abort(), 2000);
@@ -263,6 +436,8 @@ function disconnectPresenter(endRoom = false) {
   for (const peer of session?.peers.values() ?? []) peer.close();
   if (session) stopFallbackPublisher(session);
   for (const track of session?.stream?.getTracks() ?? []) track.stop();
+  for (const track of session?.audioInputs ?? []) track.stop();
+  session?.mixer?.close();
 }
 
 function stopSharing() {
@@ -294,25 +469,31 @@ async function startSharing(sourceKey) {
   }
 
   const includeAudio = element("include-audio").checked;
+  const advancedAudio = element("audio-settings").open;
+  const applicationAudio = sourceKey === "screen" && includeAudio;
+  const microphone = advancedAudio && element("share-microphone").checked;
   const session = {
     controller: new AbortController(), peers: new Map(), room: presenterRoom,
-    presenterID: crypto.randomUUID(), sourceKey, includeAudio,
+    presenterID: crypto.randomUUID(), sourceKey, includeAudio, advancedAudio,
+    mixer: advancedAudio && (applicationAudio || microphone) ? createAudioMixer() : null,
+    audioInputs: [],
   };
   host = session;
   setShareActions({ hidden: false, disabled: true });
-  element("share-resolution").disabled = true;
-  element("resolution-error").hidden = true;
+  setCaptureControlsDisabled(true);
+  element("capture-error").hidden = true;
   element("new-link").hidden = true;
+  showMicrophoneMessage("");
   showHostMessage("");
   status("host-state", source.prompt, "pending");
   try {
     const options = {
-      video: videoConstraints(preferredResolution, sourceKey),
-      audio: includeAudio,
+      video: videoConstraints(preferredResolution, preferredFrameRate, sourceKey),
+      audio: advancedAudio ? applicationAudio : includeAudio,
     };
     if (sourceKey === "screen") {
       options.selfBrowserSurface = "exclude";
-      if (includeAudio) {
+      if (applicationAudio) {
         options.systemAudio = "include";
         options.windowAudio = "window";
       }
@@ -328,14 +509,22 @@ async function startSharing(sourceKey) {
     session.track.addEventListener("ended", () => {
       if (host === session) stopSharing();
     });
-    preview(stream, source.label);
-    if (includeAudio && !stream.getAudioTracks().length) {
-      showHostMessage("No audio was captured. Choose a source that offers audio and enable it in the browser’s sharing picker.");
+    const notes = advancedAudio
+      ? await prepareShareAudio(session, applicationAudio, microphone ? microphoneChoice : null)
+      : [];
+    if (host !== session) return;
+    if (!advancedAudio && includeAudio && !stream.getAudioTracks().length) {
+      notes.push("No audio was captured. Choose a source that offers audio and enable it in the browser’s sharing picker.");
     }
+    session.audioPrepared = true;
+    updateAudioLevels();
+    updateMicNoise();
+    preview(stream, source.label);
+    if (notes.length) showHostMessage(notes.join(" "));
     viewerCount(session);
     status("host-state", "Starting", "pending");
     setShareActions({ hidden: true, disabled: true });
-    element("share-resolution").disabled = false;
+    setCaptureControlsDisabled(false);
     element("stop").hidden = false;
 
     await reconnect(session.controller.signal, (connected) => connectHost(session, connected), (error) => {
@@ -348,7 +537,7 @@ async function startSharing(sourceKey) {
     if (host === session) {
       let message = error.name === "NotAllowedError" ? source.denied : error.message;
       if (error.name === "OverconstrainedError") {
-        message = "This source can’t start at that resolution. Try another size.";
+        message = "This source can’t start at that resolution or frame rate. Try a different setting.";
       } else if (error.status === 404) {
         rememberPresenter(null);
         message = "That share is no longer available. Start a new share to get a new link.";
@@ -363,6 +552,59 @@ async function startSharing(sourceKey) {
       showPresenterIdle(message);
     }
   }
+}
+
+async function prepareShareAudio(session, applicationAudio, microphoneSelection) {
+  const notes = [];
+  const applicationTrack = session.stream.getAudioTracks()[0];
+  if (applicationAudio && !applicationTrack) {
+    notes.push("No application audio was captured. Enable it in the browser’s sharing picker when available.");
+  }
+  let microphoneTrack;
+  if (microphoneSelection) {
+    const deviceId = microphoneSelection.startsWith("device:") ? microphoneSelection.slice(7) : "";
+    try {
+      const audio = { echoCancellation: true, noiseSuppression: true };
+      if (deviceId) audio.deviceId = { exact: deviceId };
+      const microphone = await navigator.mediaDevices.getUserMedia({ audio });
+      if (host !== session) {
+        microphone.getTracks().forEach((track) => track.stop());
+        return notes;
+      }
+      microphoneTrack = microphone.getAudioTracks()[0];
+      session.audioInputs.push(microphoneTrack);
+      microphoneTrack.addEventListener("ended", () => {
+        if (host === session) showMicrophoneMessage("The microphone disconnected.");
+      });
+      refreshMicrophones().catch(() => {});
+    } catch {
+      notes.push("The selected microphone is unavailable. Check its connection and browser permissions.");
+    }
+  }
+
+  if (applicationTrack || microphoneTrack) {
+    const mixer = session.mixer;
+    if (await mixer?.ready) {
+      if (host !== session) return notes;
+      if (applicationTrack) {
+        session.audioInputs.push(applicationTrack);
+        mixer.connect("application", applicationTrack);
+        session.stream.removeTrack(applicationTrack);
+      }
+      if (microphoneTrack) mixer.connect("microphone", microphoneTrack);
+      session.hasMicrophone = Boolean(microphoneTrack);
+      session.stream.addTrack(mixer.track);
+      return notes;
+    }
+    if (host !== session) return notes;
+    if (!applicationTrack) session.stream.addTrack(microphoneTrack);
+    else if (microphoneTrack) microphoneTrack.stop();
+    session.hasMicrophone = Boolean(microphoneTrack && !applicationTrack);
+    notes.push("Audio mixing is unavailable in this browser. Only one audio source can be shared.");
+  }
+  session.mixer?.close();
+  session.mixer = null;
+  return notes;
 }
 
 async function setupOBS() {
@@ -481,11 +723,11 @@ function stopFallbackPublisher(session) {
   if (host === session) viewerCount(session);
 }
 
-function updateFallbackMode(session) {
+function updateFallbackSenders(session) {
   const publications = session.fallback?.room?.localParticipant.videoTrackPublications.values() ?? [];
   for (const publication of publications) {
     const sender = publication.track?.sender;
-    if (sender) updateSenderMode(sender);
+    if (sender) updateVideoSender(sender);
   }
 }
 
@@ -499,11 +741,11 @@ function startFallbackPublisher(session, viewer, access) {
   session.fallback = fallback;
   const onChange = () => { if (host === session) viewerCount(session); };
   import("./sfu.js").then(({ publishFallback }) =>
-    publishFallback(access, controller.signal, session.stream, session.sourceKey, onChange),
+    publishFallback(access, controller.signal, session.stream, session.sourceKey, videoEncoding(), onChange),
   ).then((room) => {
     if (session.fallback !== fallback) return;
     fallback.room = room;
-    updateFallbackMode(session);
+    updateFallbackSenders(session);
     onChange();
   }).catch(() => {
     if (session.fallback === fallback) stopFallbackPublisher(session);
@@ -523,13 +765,13 @@ async function offerToViewer(session, id) {
   const { sender } = pc.addTransceiver(session.track, {
     direction: "sendonly",
     streams: [session.stream],
-    sendEncodings: [{ maxBitrate: 16_000_000 }],
+    sendEncodings: [videoEncoding()],
   });
   for (const track of session.stream.getAudioTracks()) {
     pc.addTransceiver(track, { direction: "sendonly", streams: [session.stream] });
   }
   await pc.setLocalDescription(await pc.createOffer());
-  await updateSenderMode(sender);
+  await updateVideoSender(sender);
   if (!peer.closed) await peer.publishDescription();
 }
 
@@ -865,12 +1107,68 @@ if (watchPath) {
   }
   element("video-mode").value = preferredVideoMode;
   element("video-mode").addEventListener("change", changeVideoMode);
-  element("share-resolution").addEventListener("change", changeShareResolution);
+  preferredFrameRate = restoreVideoCap("frame-rate", frameRateKey, 1);
+  preferredBitrate = restoreVideoCap("video-bitrate", bitrateKey, 0.1);
+  element("share-resolution").addEventListener("change", changeCaptureSettings);
+  element("frame-rate").addEventListener("change", changeCaptureSettings);
+  element("video-bitrate").addEventListener("change", changeBitrate);
   element("preview").addEventListener("resize", () => {
     if (host?.stream) showCaptureDetails(host.stream, captureSources[host.sourceKey].label);
   });
   rememberPresenter(savedPresenter());
   restoreAudioChoice();
+  const savedMicrophone = readBrowserState(microphoneKey);
+  if (typeof savedMicrophone === "string" &&
+      (savedMicrophone === "default" || savedMicrophone.startsWith("device:"))) {
+    microphoneChoice = savedMicrophone;
+  }
+  const shareMicrophone = element("share-microphone");
+  shareMicrophone.checked = readBrowserState(shareMicrophoneKey) === true;
+  shareMicrophone.addEventListener("change", () => {
+    writeBrowserState(shareMicrophoneKey, shareMicrophone.checked);
+    updateMicrophoneSelection();
+    updateAudioLevels();
+    updateMicNoise();
+  });
+  const microphone = element("microphone");
+  if (microphoneChoice.startsWith("device:")) {
+    const option = new Option("Previously selected microphone", microphoneChoice);
+    option.dataset.device = "";
+    microphone.add(option);
+  }
+  microphone.value = microphoneChoice;
+  microphone.addEventListener("change", () => {
+    microphoneChoice = microphone.value;
+    writeBrowserState(microphoneKey, microphoneChoice);
+    showMicrophoneMessage("");
+    updateMicNoise();
+  });
+  if (navigator.mediaDevices?.enumerateDevices) {
+    const refresh = () => refreshMicrophones().catch(() => {});
+    refresh();
+    navigator.mediaDevices.addEventListener("devicechange", refresh);
+    element("show-microphones").addEventListener("click", showMicrophones);
+  } else {
+    element("show-microphones").hidden = true;
+  }
+  const audioLevels = readBrowserState(audioLevelsKey);
+  for (const input of ["application", "microphone"]) {
+    const slider = element(input + "-level");
+    const value = audioLevels?.[input];
+    if (typeof value === "number" && value >= 0 && value <= 1) slider.value = Math.round(value * 100);
+    slider.addEventListener("input", () => updateAudioLevels(true));
+  }
+  updateAudioLevels();
+  const micNoise = readBrowserState(micNoiseKey);
+  const micNoiseToggle = element("mic-noise");
+  const micNoiseStrength = element("mic-noise-strength");
+  micNoiseToggle.checked = micNoise?.enabled === true;
+  if (typeof micNoise?.strength === "number" && micNoise.strength >= 0 && micNoise.strength <= 1) {
+    micNoiseStrength.value = Math.round(micNoise.strength * 100);
+  }
+  micNoiseToggle.addEventListener("change", () => updateMicNoise(true));
+  micNoiseStrength.addEventListener("input", () => updateMicNoise(true));
+  updateMicNoise();
   showPresenterIdle();
   element("start-screen").addEventListener("click", () => startSharing("screen"));
   element("start-camera").addEventListener("click", () => startSharing("camera"));

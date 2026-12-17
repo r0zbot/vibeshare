@@ -18,7 +18,9 @@ go run .
 
 Open [http://localhost:8080](http://localhost:8080). Choose **Share screen** on a supported desktop browser or **Share camera** and grant camera permission. Click **Copy** when the viewing link appears. Open the link in a second browser to test the share.
 
-**Include audio** is on by default. Clear it to share video only. Screen sharing uses tab, window, or system audio when the browser offers it and you enable it in the sharing picker. Camera sharing uses the microphone with your permission. Viewers start muted and can select **Unmute** and adjust **Volume** independently. On devices that manage sound volume themselves, use the device volume controls.
+Open **Video limits** to cap the frame rate or bitrate of browser shares. Both default to `-1`, which leaves the corresponding limit unset. Changes apply during a share and are saved in your browser. The browser can send at a lower bitrate as network conditions change.
+
+With **Audio** closed, VibeShare uses the browser’s screen audio when available or the default microphone for camera shares. Open **Audio** before starting to use the mixer. Enable application audio in the browser’s sharing picker when available. Turn on **Also share microphone** to add your voice, then select a microphone. The mixer’s microphone starts off, and VibeShare saves your choice in your browser. Both level sliders and enhanced microphone noise suppression work during the share. Viewers start muted and can adjust their playback volume after selecting **Unmute**.
 
 ### Share from OBS
 
@@ -72,6 +74,8 @@ Set `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` on VibeShare to e
 
 The VibeShare Docker build bundles the browser SDK. For local SFU testing, run `npm ci`, copy `node_modules/livekit-client/dist/livekit-client.umd.js` to `web/livekit.js`, and restart the Go server.
 
+The Docker build also bundles RNNoise for enhanced microphone noise suppression. When running Go directly, copy `node_modules/@jitsi/rnnoise-wasm/dist/rnnoise-sync.js` to `web/rnnoise.js` after `npm ci` to enable the filter.
+
 OBS setup also requires `OBS_ENABLED=true` on the VibeShare server. The Fly SFU configuration runs LiveKit Ingress on the same Machine and exposes WHIP media over UDP port 7885. Its `WHIP_BASE_URL` points to the public HTTPS ingest endpoint. Create a 1 GB `vibeshare_ingress_data` volume in the SFU's region for Redis to keep OBS credentials across restarts.
 
 ## Video performance
@@ -80,6 +84,6 @@ The presenter can use **Share resolution** to choose a capture limit from 480p t
 
 **Video mode** defaults to **Motion**, which lets WebRTC lower resolution to keep playback smooth. Choose **Detail** to preserve sharp text and images when WebRTC needs to reduce frame rate. The presenter can change modes during a share, and VibeShare saves the choice in the browser profile.
 
-Capture requests 60 FPS. The viewer displays its playback resolution and measured FPS. Actual picture size and frame rate depend on the capture source, browser, hardware, and network. Use a moving source when measuring screen-sharing FPS because browsers can send fewer frames when the screen is static.
+Uncapped capture requests 60 FPS as a preference. The viewer displays its playback resolution and measured FPS. Actual picture size and frame rate depend on the capture source, browser, hardware, and network. Use a moving source when measuring screen-sharing FPS because browsers can send fewer frames when the screen is static.
 
 Each viewer on the peer-to-peer path has an independent WebRTC connection, so the host's upload and encoding load increase with each viewer on that path. The server allows four viewers per room. Rooms are held in memory and last while the presenter stays connected.

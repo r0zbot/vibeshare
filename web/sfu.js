@@ -17,7 +17,7 @@ async function connect(access, signal, configure) {
   }
 }
 
-export async function publishFallback(access, signal, stream, source, onChange) {
+export async function publishFallback(access, signal, stream, source, encoding, onChange) {
   const room = await connect(access, signal, (room) => {
     room.on(RoomEvent.ParticipantConnected, onChange);
     room.on(RoomEvent.ParticipantDisconnected, onChange);
@@ -25,11 +25,13 @@ export async function publishFallback(access, signal, stream, source, onChange) 
   });
   try {
     const screen = source === "screen";
+    // LiveKit presets require a bitrate. The app applies any FPS-only cap to the sender after publishing.
+    const preset = encoding.maxBitrate === undefined ? undefined : encoding;
     const video = {
       source: screen ? Track.Source.ScreenShare : Track.Source.Camera,
       simulcast: false,
-      videoEncoding: { maxBitrate: 16_000_000, maxFramerate: 60 },
-      screenShareEncoding: { maxBitrate: 16_000_000, maxFramerate: 60 },
+      videoEncoding: preset,
+      screenShareEncoding: preset,
     };
     const audio = { source: screen ? Track.Source.ScreenShareAudio : Track.Source.Microphone };
     await Promise.all(stream.getTracks().map((track) =>

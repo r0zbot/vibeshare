@@ -9,6 +9,8 @@ COPY go.mod *.go ./
 COPY web/ ./web/
 COPY --from=sdk /src/node_modules/livekit-client/dist/livekit-client.umd.js ./web/livekit.js
 COPY --from=sdk /src/node_modules/livekit-client/LICENSE ./web/livekit-LICENSE.txt
+COPY --from=sdk /src/node_modules/@jitsi/rnnoise-wasm/dist/rnnoise-sync.js ./web/rnnoise.js
+COPY --from=sdk /src/node_modules/@jitsi/rnnoise-wasm/LICENSE ./web/rnnoise-wasm-LICENSE.txt
 RUN CGO_ENABLED=0 go build -trimpath -o /out/vibeshare .
 
 FROM scratch

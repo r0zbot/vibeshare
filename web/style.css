@@ -107,7 +107,7 @@ video { position: absolute; width: 100%; height: 100%; inset: 0; object-fit: con
 .controls { padding: 1.25rem; }
 .controls h2 { margin-bottom: 1.25rem; }
 .capture-field { margin-bottom: 1rem; }
-.capture-field select {
+.capture-field select, .capture-field input {
   width: 100%;
   min-height: 42px;
   padding: .55rem .65rem;
@@ -123,6 +123,24 @@ video { position: absolute; width: 100%; height: 100%; inset: 0; object-fit: con
 .obs-settings .hint { margin: 0; }
 .audio-option { display: flex; align-items: center; gap: .55rem; margin: .4rem 0 0; cursor: pointer; }
 .audio-option input { width: 1rem; height: 1rem; margin: 0; accent-color: var(--accent); }
+.session-settings {
+  min-inline-size: 0;
+  margin: 0 0 1rem;
+  padding: .7rem .85rem .85rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.session-settings summary { font-weight: 650; cursor: pointer; }
+.session-settings .hint { margin: .55rem 0 .65rem; }
+.session-settings .capture-field:last-child { margin-bottom: 0; }
+.microphone-field { margin: .8rem 0; }
+.microphone-field button { margin-top: .4rem; }
+.audio-level { display: grid; grid-template-columns: 1fr auto; gap: .25rem .6rem; }
+.audio-level label { margin: 0; }
+.audio-level output { color: var(--muted); font-size: .875rem; }
+.audio-level input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: var(--accent); }
+.audio-level.noise-strength { margin-top: .55rem; }
+.audio-level input:disabled { opacity: .55; }
 .share-actions .hint { margin: 0; }
 button, input { font: inherit; }
 button {

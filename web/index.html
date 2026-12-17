@@ -49,7 +49,7 @@
               <option value="1440">1440p · 2560 × 1440</option>
               <option value="2160">4K · 3840 × 2160</option>
             </select>
-            <p class="notice" id="resolution-error" role="status" hidden>This source couldn’t switch to that resolution.</p>
+            <p class="notice" id="capture-error" role="status" hidden></p>
           </div>
           <div class="capture-field" id="video-mode-field">
             <label for="video-mode">Video mode</label>
@@ -58,16 +58,66 @@
               <option value="detail">Detail · sharper text and images</option>
             </select>
           </div>
+          <details id="video-limits" class="session-settings">
+            <summary>Video limits</summary>
+            <p class="hint" id="video-limits-hint">Use −1 for no cap.</p>
+            <div class="capture-field">
+              <label for="frame-rate">Max frame rate (FPS)</label>
+              <input id="frame-rate" type="number" min="-1" max="120" step="1" value="-1" aria-describedby="video-limits-hint" required>
+              <p class="notice" id="frame-rate-error" role="status" hidden>Enter −1 or a whole number from 1 to 120 FPS.</p>
+            </div>
+            <div class="capture-field">
+              <label for="video-bitrate">Max video bitrate (Mbps)</label>
+              <input id="video-bitrate" type="number" min="-1" max="100" step="0.1" value="-1" aria-describedby="video-limits-hint" required>
+              <p class="notice" id="bitrate-error" role="status" hidden>Enter −1 or a value from 0.1 to 100 Mbps in increments of 0.1.</p>
+            </div>
+          </details>
+          <details id="audio-settings" class="session-settings">
+            <summary>Audio</summary>
+            <p class="hint" id="audio-mode-hint" hidden>Restart the share with Audio open to use the mixer.</p>
+            <label class="audio-option">
+              <input id="include-audio" type="checkbox" aria-describedby="audio-hint" checked>
+              Include application audio
+            </label>
+            <p class="hint" id="audio-hint">Choose audio in the browser’s screen-sharing picker if available.</p>
+            <div class="audio-level">
+              <label for="application-level">Application audio level</label>
+              <output for="application-level" id="application-level-value">100%</output>
+              <input id="application-level" type="range" min="0" max="100" value="100">
+            </div>
+            <label class="audio-option">
+              <input id="share-microphone" type="checkbox">
+              Also share microphone
+            </label>
+            <div class="microphone-field capture-field">
+              <label for="microphone">Microphone</label>
+              <select id="microphone" disabled>
+                <option value="default">System default microphone</option>
+              </select>
+              <button type="button" id="show-microphones" disabled>Show microphones</button>
+              <p class="notice" id="microphone-message" role="status" hidden></p>
+            </div>
+            <div class="audio-level">
+              <label for="microphone-level">Microphone level</label>
+              <output for="microphone-level" id="microphone-level-value">100%</output>
+              <input id="microphone-level" type="range" min="0" max="100" value="100">
+            </div>
+            <label class="audio-option">
+              <input id="mic-noise" type="checkbox">
+              Enhanced microphone noise suppression
+            </label>
+            <div class="audio-level noise-strength">
+              <label for="mic-noise-strength">Suppression strength</label>
+              <output for="mic-noise-strength" id="mic-noise-strength-value">100%</output>
+              <input id="mic-noise-strength" type="range" min="0" max="100" value="100" disabled>
+            </div>
+            <p class="notice" id="mic-noise-status" role="status" hidden></p>
+          </details>
           <div id="share-actions" class="share-actions">
             <p class="hint" id="resume-hint" hidden>Choose a source to resume with the same viewing link.</p>
             <button type="button" class="primary" id="start-screen">Share screen</button>
             <button type="button" class="secondary" id="start-camera">Share camera</button>
             <button type="button" class="secondary" id="start-obs" hidden>Share from OBS</button>
-            <label class="audio-option">
-              <input id="include-audio" type="checkbox" aria-describedby="audio-hint" checked>
-              Include audio
-            </label>
-            <p class="hint" id="audio-hint">Screen audio when available, or microphone with camera.</p>
           </div>
           <section id="obs-settings" class="obs-settings" aria-label="OBS setup" hidden>
             <p class="hint">In OBS, go to <strong>Settings → Stream</strong> and choose <strong>WHIP</strong>. Paste these values, then click <strong>Start Streaming</strong>.</p>
