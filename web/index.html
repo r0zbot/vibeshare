@@ -42,17 +42,16 @@
           <h2 id="session-title">Your session</h2>
           <div id="session-settings">
             <div class="settings-tabs" role="tablist" aria-label="Session settings">
-              <button type="button" id="general-tab" role="tab" aria-selected="true" aria-controls="general-settings">General</button>
+              <button type="button" id="simple-tab" role="tab" aria-selected="true" aria-controls="simple-settings">Simple</button>
               <button type="button" id="advanced-tab" role="tab" aria-selected="false" aria-controls="advanced-settings" tabindex="-1">Advanced</button>
             </div>
-            <div id="general-settings" role="tabpanel" aria-labelledby="general-tab">
+            <div id="simple-settings" role="tabpanel" aria-labelledby="simple-tab">
               <div id="name-field">
                 <label for="custom-name">Custom link (optional)</label>
                 <div class="link-field name-field">
                   <span>/watch/</span>
                   <input id="custom-name" type="text" placeholder="custom-name" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="name-hint">
                 </div>
-                <p class="hint" id="name-hint">Leave blank for a random link. Anyone can reuse a name after sharing ends or the server restarts.</p>
               </div>
             </div>
             <div id="advanced-settings" role="tabpanel" aria-labelledby="advanced-tab" hidden>
@@ -130,16 +129,21 @@
                 </div>
                 <p class="notice" id="mic-noise-status" role="status" hidden></p>
               </div>
+              <p class="hint" id="microphone-hint" hidden></p>
+              <p class="hint" id="audio-hint">Your browser decides which sources offer sound. Enable audio in its sharing picker.</p>
+              <div class="link-notes">
+                <strong>Viewing links</strong>
+                <p class="hint" id="name-hint">Leave the custom link blank for a random link. Anyone can reuse a name after sharing ends or the server restarts.</p>
+                <p class="hint" id="resume-hint" hidden></p>
+                <p class="hint" id="viewing-hint" hidden>Anyone with this link can watch whenever you share on it.</p>
+              </div>
             </div>
             <label class="audio-option">
               <input id="include-audio" type="checkbox" aria-describedby="audio-hint" checked>
               Include application audio
             </label>
-            <p class="hint" id="audio-hint">Your browser decides which sources offer sound. Enable audio in its sharing picker.</p>
-            <p class="hint" id="microphone-hint" hidden></p>
           </div>
           <div id="share-actions" class="share-actions">
-            <p class="hint" id="resume-hint" hidden>Choose a source to resume with the same viewing link.</p>
             <button type="button" class="primary" id="start-screen">Share screen</button>
             <div class="camera-split" id="camera-action">
               <button type="button" class="secondary" id="start-camera">Share camera</button>
@@ -187,7 +191,6 @@
               <input id="share-link" type="text" readonly placeholder="Start sharing to get a link" spellcheck="false">
               <button type="button" id="copy" disabled>Copy</button>
             </div>
-            <p class="hint">Anyone with this link can watch whenever you share on it.</p>
             <button id="new-link" class="new-link" type="button" hidden>Use a new link</button>
           </div>
           <p class="notice" id="host-message" role="status" hidden></p>

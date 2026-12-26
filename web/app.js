@@ -135,7 +135,7 @@ function updateAudioOptions() {
   hint.hidden = Boolean(host) || !microphoneEnabled;
   hint.textContent = mixer
     ? "Your microphone stays on when you switch between screen and camera."
-    : "Camera shares use your default mic. Change this in Advanced under Use audio mixer.";
+    : "Camera shares use your default mic. Enable the mixer to choose a different mic or share video only.";
 }
 
 function restoreAudioChoice() {
@@ -448,7 +448,7 @@ function selectedName() {
   const input = element("custom-name");
   const name = input.value.trim().toLowerCase();
   if (name && !namePattern.test(name)) {
-    selectSettingsTab(element("general-tab"));
+    selectSettingsTab(element("simple-tab"));
     showHostMessage("Use 1–23 letters, digits or hyphens. Start and end with a letter or digit.");
     input.focus();
     return null;
@@ -759,6 +759,9 @@ function showShareLink() {
   const id = presenterRoom?.name || presenterRoom?.id;
   element("link-section").hidden = !id;
   element("name-field").hidden = Boolean(id);
+  element("name-hint").hidden = Boolean(id);
+  element("viewing-hint").hidden = !id;
+  element("resume-hint").hidden = !id || Boolean(host);
   element("share-link").value = id ? new URL("/watch/" + id, window.location.origin).href : "";
   copy.disabled = !id;
   copy.textContent = "Copy";
@@ -798,7 +801,6 @@ function showPresenterIdle(message = "") {
   element("start-screen").textContent = presenterRoom?.source === "screen" ? "Resume screen share" : "Share screen";
   element("start-camera").textContent = presenterRoom?.source === "camera" ? "Resume camera share" : "Share camera";
   element("start-obs").hidden = !obsEnabled;
-  element("resume-hint").hidden = !paused;
   element("resume-hint").textContent = presenterRoom?.name
     ? "Resume if this name is available. Anyone can claim it while you’re away."
     : "Choose a source to resume with the same viewing link.";
