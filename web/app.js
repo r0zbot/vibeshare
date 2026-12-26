@@ -1502,7 +1502,7 @@ function mutePlayback(muted) {
   const video = element("remote-video");
   video.muted = muted;
   element("audio-controls").classList.toggle("audible", !muted);
-  element("toggle-audio").querySelector("span").textContent = muted ? "Unmute" : "Mute";
+  element("toggle-audio").setAttribute("aria-label", muted ? "Unmute" : "Mute");
   if (!muted && video.paused) video.play().catch(() => {});
 }
 

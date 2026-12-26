@@ -259,15 +259,14 @@ input::placeholder, .hint { color: var(--muted); }
   max-width: 100%;
 }
 #toggle-audio {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: .45rem;
-  min-width: 6.5rem;
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
+  padding: 0;
   border: 0;
   color: var(--accent);
 }
-#toggle-audio svg { flex-shrink: 0; }
 .audio-controls.audible .sound-off, .audio-controls:not(.audible) .sound-on { display: none; }
 #volume {
   --fill: #9289af;
