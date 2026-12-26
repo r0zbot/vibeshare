@@ -56,7 +56,7 @@ function connectionDetails({ label, size, fps, bitrate, loss, rtt }, multiple) {
 }
 
 export function monitorVideo(panel, direction, connections) {
-  const summary = panel.querySelector("summary span");
+  const summary = panel.querySelector(".rates");
   const details = panel.querySelector(".connections");
   const previous = new WeakMap();
   let stopped = false;

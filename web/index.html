@@ -35,11 +35,11 @@
           </div>
           <div class="panel-footer">
             <div class="video-details">
-              <span id="capture-details">Video preview</span>
               <details class="video-stats" id="send-stats" hidden>
-                <summary>Video out · <span></span></summary>
+                <summary><span id="capture-source"></span><span id="capture-details"></span> · <span class="rates"></span><span id="capture-audio"></span></summary>
                 <div class="connections"></div>
               </details>
+              <span id="preview-status">Video preview</span>
             </div>
             <span id="viewers" hidden>0 viewers</span>
           </div>
@@ -219,21 +219,25 @@
         </div>
         <div class="panel-footer">
           <div class="video-details">
-            <span id="playback-details">Waiting for video</span>
             <details class="video-stats" id="receive-stats" hidden>
-              <summary>Video in · <span></span></summary>
+              <summary><span id="playback-details"></span> · <span class="rates"></span></summary>
               <div class="connections"></div>
               <span id="playback-fps"></span>
             </details>
+            <span>Waiting for video</span>
           </div>
           <div class="viewer-actions">
             <span id="viewer-audio-status" hidden>No audio shared</span>
             <div class="audio-controls" id="audio-controls" hidden>
-              <button type="button" id="toggle-audio">Unmute</button>
-              <label class="volume-control" id="volume-control">
-                Volume
-                <input id="volume" type="range" min="0" max="100" value="80">
-              </label>
+              <button type="button" id="toggle-audio">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M11 4 5 9H2v6h3l6 5z"/>
+                  <path class="sound-off" d="m16 9 6 6m0-6-6 6"/>
+                  <path class="sound-on" d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>
+                </svg>
+                <span>Unmute</span>
+              </button>
+              <input id="volume" type="range" min="0" max="100" value="80" aria-label="Volume">
               <span id="device-volume" hidden>Use device volume</span>
             </div>
             <button type="button" id="theater" disabled>Theater mode</button>

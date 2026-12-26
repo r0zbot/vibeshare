@@ -574,14 +574,17 @@ function preview(stream, label) {
 }
 
 function showCaptureDetails(stream, label) {
-  if (host?.blank && host.blank.track === host.track && stream) {
-    element("capture-details").textContent = stream.getAudioTracks().length ? "Video off · With audio" : "Video off";
+  if (!stream) {
+    element("preview-status").textContent = "Video preview";
     return;
   }
-  const { width, height } = stream?.getVideoTracks()[0].getSettings() ?? {};
-  element("capture-details").textContent = width && height
-    ? label + " · " + width + " × " + height + (stream.getAudioTracks().length ? " · With audio" : "")
-    : label ?? "Video preview";
+  const track = stream.getVideoTracks()[0];
+  const blank = host?.blank?.track === track;
+  const { width, height } = track.getSettings();
+  const hasSize = !blank && width && height;
+  element("capture-source").textContent = hasSize ? label + " · " : "";
+  element("capture-details").textContent = blank ? "Video off" : hasSize ? width + " × " + height : label;
+  element("capture-audio").textContent = stream.getAudioTracks().length ? " · With audio" : "";
 }
 
 function videoConstraints(resolution, frameRate, sourceKey, cameraID) {
@@ -794,7 +797,7 @@ function showOBSSettings(settings) {
   if (active) {
     setShareActions({ hidden: true, disabled: false });
     status("host-state", "OBS ready", "pending");
-    element("capture-details").textContent = "OBS";
+    element("preview-status").textContent = "OBS";
     element("new-link").hidden = true;
     showShareLink();
   }
@@ -1250,7 +1253,6 @@ function endWatching(label, message) {
   if (document.fullscreenElement === element("player")) document.exitFullscreen().catch(() => {});
   element("viewer-placeholder").hidden = false;
   element("viewer-message").textContent = message;
-  element("playback-details").textContent = "Waiting for video";
   status("viewer-state", label, label === "Ended" ? "" : "error");
 }
 
@@ -1323,7 +1325,6 @@ function showViewerWaiting(session, message) {
   refreshViewerAudio();
   element("viewer-placeholder").hidden = false;
   element("viewer-message").textContent = message;
-  element("playback-details").textContent = "Waiting for video";
   element("theater").disabled = !element("player").classList.contains("theater");
   element("fullscreen").disabled = true;
   status("viewer-state", "Connecting", "pending");
@@ -1500,31 +1501,37 @@ function refreshViewerAudio() {
 function mutePlayback(muted) {
   const video = element("remote-video");
   video.muted = muted;
-  element("toggle-audio").textContent = muted ? "Unmute" : "Mute";
-  if (!muted) video.play().catch(() => {});
+  element("audio-controls").classList.toggle("audible", !muted);
+  element("toggle-audio").querySelector("span").textContent = muted ? "Unmute" : "Mute";
+  if (!muted && video.paused) video.play().catch(() => {});
 }
 
 function bindViewerVolume() {
   const video = element("remote-video");
   const volume = element("volume");
-  let lastAudibleVolume = Number(volume.value);
-  video.volume = lastAudibleVolume / 100;
+  let lastAudibleVolume = volume.valueAsNumber;
+  function applyLevel() {
+    const level = volume.valueAsNumber;
+    if (level > 0) lastAudibleVolume = level;
+    volume.style.setProperty("--level", level + "%");
+    video.volume = level / 100;
+  }
+  applyLevel();
   if (video.volume !== lastAudibleVolume / 100) {
-    element("volume-control").hidden = true;
+    volume.hidden = true;
     element("device-volume").hidden = false;
   }
   element("toggle-audio").addEventListener("click", () => {
-    if (video.muted && Number(volume.value) === 0) {
+    if (video.muted && volume.valueAsNumber === 0) {
       volume.value = lastAudibleVolume;
-      video.volume = lastAudibleVolume / 100;
+      applyLevel();
     }
     mutePlayback(!video.muted);
   });
   volume.addEventListener("input", () => {
-    const level = Number(volume.value);
-    if (level > 0) lastAudibleVolume = level;
-    video.volume = level / 100;
-    mutePlayback(level === 0);
+    applyLevel();
+    const muted = volume.valueAsNumber === 0;
+    if (video.muted !== muted) mutePlayback(muted);
   });
 }
 
