@@ -120,8 +120,39 @@ video { position: absolute; width: 100%; height: 100%; inset: 0; object-fit: con
 }
 .share-actions { display: grid; gap: .55rem; }
 #switch-actions { margin-bottom: .75rem; }
-#camera-device { min-width: 0; }
-#list-cameras { white-space: nowrap; }
+.camera-split { display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: .55rem; }
+.camera-split:has(#camera-picker:not([hidden])) .secondary:has(+ #camera-picker, + [hidden]) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+#switch-screen:has(+ #switch-camera:not([hidden])), #camera-field { grid-column: 1 / -1; }
+#camera-picker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .45rem;
+  min-width: 46px;
+  border-radius: 0 8px 8px 0;
+  border-left-color: #45485a;
+}
+#camera-picker::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+#camera-picker[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
+#camera-picker svg { display: none; }
+#switch-camera[hidden] + #camera-picker svg { display: block; }
+#camera-field { padding: .4rem; background: #111319; border: 1px solid var(--border); border-radius: 8px; }
+#camera-devices { max-height: 14rem; overflow-y: auto; }
+#camera-field button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+#camera-devices button { border: none; background: transparent; font-weight: 400; }
+#camera-devices button:enabled:hover { background: #252838; }
+#camera-devices button[aria-pressed="true"] { background: #332d49; color: var(--accent); }
+#camera-devices button:focus-visible { outline-offset: -2px; }
 #camera-field .hint { margin-top: .4rem; }
 .obs-settings { display: grid; gap: .9rem; }
 #stop-obs { margin-top: .9rem; }

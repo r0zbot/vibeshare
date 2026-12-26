@@ -46,17 +46,6 @@
               <button type="button" id="advanced-tab" role="tab" aria-selected="false" aria-controls="advanced-settings" tabindex="-1">Advanced</button>
             </div>
             <div id="general-settings" role="tabpanel" aria-labelledby="general-tab">
-              <div class="capture-field" id="camera-field" hidden>
-                <label for="camera-device">Webcam</label>
-                <div class="link-field">
-                  <select id="camera-device">
-                    <option value="">Default camera</option>
-                  </select>
-                  <button type="button" id="list-cameras" aria-describedby="camera-hint">Show cameras</button>
-                </div>
-                <p class="hint" id="camera-hint">Listing webcams turns on your camera briefly. No video is shared.</p>
-                <p class="notice" id="camera-error" role="status" hidden></p>
-              </div>
               <div id="name-field">
                 <label for="custom-name">Custom link (optional)</label>
                 <div class="link-field name-field">
@@ -152,7 +141,21 @@
           <div id="share-actions" class="share-actions">
             <p class="hint" id="resume-hint" hidden>Choose a source to resume with the same viewing link.</p>
             <button type="button" class="primary" id="start-screen">Share screen</button>
-            <button type="button" class="secondary" id="start-camera">Share camera</button>
+            <div class="camera-split" id="camera-action">
+              <button type="button" class="secondary" id="start-camera">Share camera</button>
+              <button type="button" id="camera-picker" aria-label="Choose webcam" title="Choose webcam" aria-expanded="false" aria-controls="camera-field" hidden>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="2" y="6" width="13" height="12" rx="2"/>
+                  <path d="M15 10l7-4v12l-7-4z"/>
+                </svg>
+              </button>
+              <div id="camera-field" hidden>
+                <div id="camera-devices" role="group" aria-label="Webcam"></div>
+                <button type="button" id="list-cameras" aria-describedby="camera-hint">Show cameras</button>
+                <p class="hint" id="camera-hint">Listing webcams turns on your camera briefly. No video is shared.</p>
+                <p class="notice" id="camera-error" role="status" hidden></p>
+              </div>
+            </div>
             <button type="button" class="secondary" id="start-obs" hidden>Share from OBS</button>
           </div>
           <section id="obs-settings" class="obs-settings" aria-label="OBS setup" hidden>
@@ -172,9 +175,9 @@
               </div>
             </div>
           </section>
-          <div id="switch-actions" class="share-actions" hidden>
-            <button type="button" id="switch-screen">Switch to screen</button>
-            <button type="button" id="switch-camera">Switch to camera</button>
+          <div id="switch-actions" class="camera-split" hidden>
+            <button type="button" class="secondary" id="switch-screen">Switch to screen</button>
+            <button type="button" class="secondary" id="switch-camera">Switch to camera</button>
           </div>
           <button type="button" class="stop" id="stop-obs" hidden>Turn off OBS sharing</button>
           <button type="button" class="stop" id="stop" hidden>Stop sharing</button>

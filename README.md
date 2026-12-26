@@ -18,7 +18,7 @@ go run .
 
 Open [http://localhost:8080](http://localhost:8080). Choose **Share screen** on a supported desktop browser or **Share camera** and grant camera permission. Click **Copy** when the viewing link appears. Open the link in a second browser to test the share.
 
-Choose a **Webcam** before or during camera sharing. If your browser hides the list, click **Show cameras** and allow access. This briefly opens the camera without broadcasting. VibeShare remembers your selection in this browser.
+Use the arrow on **Share camera** or **Switch to camera** to choose a webcam. While a camera is live, the picker appears beside **Switch to screen**. If your browser hides the list, click **Show cameras** and allow access. This briefly opens the camera without broadcasting. VibeShare remembers your selection in this browser.
 
 Use **Switch to screen** or **Switch to camera** during a broadcast. Selecting a webcam while sharing your screen also switches to that camera. The previous video stops immediately and viewers see black until the new source opens. If you cancel or the source fails, choose a source to resume video. The viewing link stays active. If VibeShare can’t send black video to everyone, it stops sharing.
 

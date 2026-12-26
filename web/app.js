@@ -47,6 +47,7 @@ let preferredResolution = defaultResolution;
 let preferredVideoMode = defaultVideoMode;
 let cameraListVersion = 0;
 let listingCameras = false;
+let preferredCamera = "";
 let preferredFrameRate;
 let preferredBitrate;
 let microphoneChoice = "default";
@@ -154,31 +155,37 @@ function showCameraAccessButton(show) {
   element("camera-hint").hidden = !show;
 }
 
+function setCameraPickerOpen(open) {
+  element("camera-picker").setAttribute("aria-expanded", String(open));
+  element("camera-field").hidden = !open;
+}
+
 async function refreshCameras() {
   const version = ++cameraListVersion;
   const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
   if (version !== cameraListVersion) return;
   const cameras = devices.filter((device) => device.kind === "videoinput" && device.deviceId);
-  const select = element("camera-device");
-  const preferredCamera = host?.track ? host.cameraID : select.value;
-  select.replaceChildren(new Option("Default camera", ""));
+  const list = element("camera-devices");
+  list.replaceChildren();
+  function addCamera(label, id, disabled = false) {
+    const option = document.createElement("button");
+    option.type = "button";
+    option.textContent = label;
+    option.disabled = disabled;
+    option.setAttribute("aria-pressed", String(id === preferredCamera));
+    option.addEventListener("click", () => changeCamera(id));
+    list.append(option);
+  }
+  addCamera("Default camera", "");
   cameras.forEach(({ deviceId, label }, index) => {
-    select.add(new Option(label || "Camera " + (index + 1), deviceId));
+    addCamera(label || "Camera " + (index + 1), deviceId);
   });
   const named = cameras.some((camera) => camera.label);
   if (preferredCamera && !cameras.some((camera) => camera.deviceId === preferredCamera)) {
     // Never silently broadcast a different camera if the saved device disappears.
-    const missing = new Option(named ? "Camera unavailable" : "Saved camera", preferredCamera);
-    missing.disabled = true;
-    select.add(missing);
+    addCamera(named ? "Camera unavailable" : "Saved camera", preferredCamera, true);
   }
-  select.value = preferredCamera;
-  if (host?.blank && !host.switching) {
-    const off = new Option("Video off", preferredCamera, false, true);
-    off.disabled = true;
-    select.add(off);
-  }
-  showCameraAccessButton(!named && !host?.track);
+  showCameraAccessButton(!named);
   if (named && !host) cameraMessage();
   return cameras.length;
 }
@@ -186,6 +193,7 @@ async function refreshCameras() {
 function setCameraButtonsDisabled(disabled) {
   element("list-cameras").disabled = disabled;
   element("start-camera").disabled = disabled;
+  element("camera-picker").disabled = disabled;
 }
 
 async function listCameras() {
@@ -207,6 +215,7 @@ async function listCameras() {
     for (const track of stream?.getTracks() ?? []) track.stop();
     listingCameras = false;
     setCameraButtonsDisabled(Boolean(host || obsBusy));
+    if (host?.track) updateSourceControls(host);
   }
 }
 
@@ -214,12 +223,22 @@ function setupCameraPicker() {
   const devices = navigator.mediaDevices;
   if (!devices?.getUserMedia || !devices.enumerateDevices) return;
   const saved = readBrowserState(cameraKey);
-  if (typeof saved === "string" && saved) {
-    element("camera-device").add(new Option("Saved camera", saved, false, true));
-  }
-  element("camera-device").addEventListener("change", changeCamera);
+  if (typeof saved === "string") preferredCamera = saved;
+  const picker = element("camera-picker");
+  const field = element("camera-field");
+  picker.hidden = false;
+  picker.addEventListener("click", () => setCameraPickerOpen(field.hidden));
+  document.addEventListener("click", (event) => {
+    if (!field.hidden && !picker.contains(event.target) && !field.contains(event.target)) setCameraPickerOpen(false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || field.hidden) return;
+    setCameraPickerOpen(false);
+    picker.focus();
+  });
   element("list-cameras").addEventListener("click", listCameras);
   devices.addEventListener("devicechange", refreshCameras);
+  refreshCameras();
 }
 
 function setCaptureTrack(session, track) {
@@ -294,13 +313,16 @@ async function replaceVideo(session, next) {
   }
 }
 
-function changeCamera() {
-  const select = element("camera-device");
-  const cameraID = select.value;
+function changeCamera(cameraID) {
   const session = host;
+  setCameraPickerOpen(false);
+  element("camera-picker").focus();
+  if (cameraID === preferredCamera && session?.sourceKey === "camera" && !session.blank) return;
+  preferredCamera = cameraID;
   cameraMessage();
   writeBrowserState(cameraKey, cameraID || null);
   if (session?.track) switchSource("camera");
+  else refreshCameras();
 }
 
 function updateSourceControls(session) {
@@ -310,7 +332,8 @@ function updateSourceControls(session) {
   element("switch-camera").hidden = camera && !session.blank;
   element("switch-screen").disabled = Boolean(session.switching);
   element("switch-camera").disabled = Boolean(session.switching);
-  element("camera-device").disabled = Boolean(session.switching);
+  element("camera-picker").disabled = Boolean(session.switching || listingCameras);
+  element("list-cameras").disabled = Boolean(session.switching || listingCameras);
   setCaptureControlsDisabled(Boolean(session.switching));
 }
 
@@ -370,7 +393,8 @@ async function switchSource(sourceKey) {
   const keepMic = !session.mixer && (session.hasMicrophone ||
     (camera && session.sourceKey === "camera" && session.stream.getAudioTracks().length > 0));
   session.switching = true;
-  if (camera) session.cameraID = element("camera-device").value;
+  setCameraPickerOpen(false);
+  if (camera) session.cameraID = preferredCamera;
   updateSourceControls(session);
   cameraMessage();
   showHostMessage("");
@@ -596,7 +620,8 @@ async function changeCaptureSettings() {
   const session = host;
   if (session?.track && !session.blank) {
     setCaptureControlsDisabled(true);
-    element("camera-device").disabled = true;
+    setCameraPickerOpen(false);
+    element("camera-picker").disabled = true;
     element("switch-screen").disabled = true;
     element("switch-camera").disabled = true;
     try {
@@ -705,13 +730,9 @@ function setShareActions({ hidden, disabled }) {
   setCameraButtonsDisabled(disabled || listingCameras);
   const live = Boolean(host?.track);
   element("switch-actions").hidden = !live;
-  element("camera-field").hidden = !navigator.mediaDevices?.getUserMedia
-    || !navigator.mediaDevices.enumerateDevices || (hidden && !live);
-  element("camera-device").disabled = disabled && !live;
-  if (live) {
-    showCameraAccessButton(false);
-    updateSourceControls(host);
-  }
+  setCameraPickerOpen(false);
+  element(live ? "switch-actions" : "camera-action").append(element("camera-picker"), element("camera-field"));
+  if (live) updateSourceControls(host);
   element("start-obs").disabled = disabled;
   element("include-audio").disabled = disabled;
   element("use-mixer").disabled = disabled;
@@ -767,7 +788,6 @@ function showPresenterIdle(message = "") {
   status("host-state", paused ? "Paused" : "Idle");
   setShareActions({ hidden: false, disabled: false });
   cameraMessage();
-  if (!element("camera-field").hidden) refreshCameras();
   element("share-resolution").value = preferredResolution;
   element("frame-rate").value = preferredFrameRate;
   element("video-bitrate").value = preferredBitrate;
@@ -811,10 +831,7 @@ function disconnectPresenter(endRoom = false) {
     session?.controller.abort();
   }
   for (const peer of session?.peers.values() ?? []) peer.close();
-  if (session) {
-    session.blank?.stop();
-    element("camera-device").value = session.cameraID;
-  }
+  session?.blank?.stop();
   if (session) stopFallbackPublisher(session);
   for (const track of session?.stream?.getTracks() ?? []) track.stop();
   for (const track of session?.audioInputs ?? []) track.stop();
@@ -854,7 +871,7 @@ async function startSharing(sourceKey) {
   }
 
   const includeAudio = element("include-audio").checked;
-  const cameraID = element("camera-device").value;
+  const cameraID = preferredCamera;
   const advancedAudio = element("use-mixer").checked;
   const applicationAudio = sourceKey === "screen" && includeAudio;
   const microphone = advancedAudio && element("share-microphone").checked;
