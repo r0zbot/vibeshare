@@ -20,7 +20,9 @@ Open [http://localhost:8080](http://localhost:8080). Choose **Share screen** on 
 
 Choose a **Webcam** before or during camera sharing. If your browser hides the list, click **Show cameras** and allow access. This briefly opens the camera without broadcasting. VibeShare remembers your selection in this browser.
 
-When you switch webcams live, the previous camera turns off immediately. Viewers see black until the selected webcam opens. If it fails, choose a webcam to resume video. The microphone and viewing link stay active. If VibeShare can’t send black video to everyone, it stops sharing.
+Use **Switch to screen** or **Switch to camera** during a broadcast. Selecting a webcam while sharing your screen also switches to that camera. The previous video stops immediately and viewers see black until the new source opens. If you cancel or the source fails, choose a source to resume video. The viewing link stays active. If VibeShare can’t send black video to everyone, it stops sharing.
+
+Switching webcams keeps the microphone active. With the mixer, your selected microphone stays active across source changes and application audio stops when you leave screen sharing. With **Audio** closed, switching between screen and camera changes the audio source too.
 
 Open **Video limits** to cap the frame rate or bitrate of browser shares. Both default to `-1`, which leaves the corresponding limit unset. Changes apply during a share and are saved in your browser. The browser can send at a lower bitrate as network conditions change.
 
@@ -50,7 +52,7 @@ The Fly configuration runs one shared-CPU Machine in São Paulo. Deploy with `fl
 
 The signaling Machine stays running for quick session startup and restarts automatically if it exits. The production deployment also has a LiveKit SFU in São Paulo. Its Fly configuration is in [sfu/](sfu/).
 
-After a short connection outage or server restart, the presenter and viewers reconnect automatically while the presenter's capture remains active.
+Viewers who keep the page open automatically retry when the stream ends or the connection drops. The delay between attempts grows to five seconds. For a custom link, the page waits for the same presenter.
 
 VibeShare saves the last viewing link in the browser profile so it survives refreshes and browser restarts. Choose **Resume screen share** or **Resume camera share** to start capture on that link again. **Stop sharing** ends the current broadcast, and viewers can reopen the same link when the next broadcast starts. Choose **Use a new link** to generate a different URL for your next share.
 

@@ -20,7 +20,7 @@ export function linkedController(signal) {
   return controller;
 }
 
-export async function reconnect(signal, connect, retry) {
+export async function reconnect(signal, connect, retry, retryWindow = 90_000) {
   let deadline;
   let delay = 300;
   const connected = () => {
@@ -34,7 +34,7 @@ export async function reconnect(signal, connect, retry) {
       throw new Error("The connection closed.");
     } catch (error) {
       if (signal.aborted) return;
-      deadline ??= performance.now() + 90_000;
+      deadline ??= performance.now() + retryWindow;
       const timeLeft = deadline - performance.now();
       if (timeLeft <= 0 || !retry(error)) throw error;
       await new Promise((resolve) => {
@@ -61,7 +61,7 @@ export async function receiveEvents(path, options, handle) {
   let buffer = "";
   try {
     expectHeartbeat();
-    const response = await request(path, { ...options, signal: controller.signal });
+    const response = await request(path, { ...options, cache: "no-store", signal: controller.signal });
     reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     while (true) {
       const { value, done } = await reader.read();

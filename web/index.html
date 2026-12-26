@@ -158,6 +158,10 @@
               </div>
             </div>
           </section>
+          <div id="switch-actions" class="share-actions" hidden>
+            <button type="button" id="switch-screen">Switch to screen</button>
+            <button type="button" id="switch-camera">Switch to camera</button>
+          </div>
           <button type="button" class="stop" id="stop-obs" hidden>Turn off OBS sharing</button>
           <button type="button" class="stop" id="stop" hidden>Stop sharing</button>
           <div class="link-section" id="link-section" hidden>
@@ -184,7 +188,6 @@
           <div id="viewer-placeholder" class="placeholder">
             <span class="display-icon" aria-hidden="true"></span>
             <p id="viewer-message" role="status">Connecting to the presenter…</p>
-            <button type="button" id="retry" hidden>Try again</button>
           </div>
           <video id="remote-video" autoplay muted playsinline hidden aria-label="Shared video"></video>
         </div>

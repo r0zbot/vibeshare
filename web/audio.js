@@ -11,6 +11,7 @@ export function createAudioMixer() {
     const destination = context.createMediaStreamDestination();
     const gains = new Map();
     let microphone;
+    let application;
     let modules;
     let active;
 
@@ -58,17 +59,27 @@ export function createAudioMixer() {
       }
     }
 
+    function connect(input, track) {
+      const source = context.createMediaStreamSource(new MediaStream([track]));
+      const gain = context.createGain();
+      gain.connect(destination);
+      source.connect(gain);
+      if (input === "microphone") microphone = source;
+      else application = source;
+      gains.set(input, gain);
+    }
+
     return {
       // Start this during the share button's user gesture.
       ready: context.resume().then(() => true, () => false),
       track: destination.stream.getAudioTracks()[0],
-      connect(input, track) {
-        const source = context.createMediaStreamSource(new MediaStream([track]));
-        const gain = context.createGain();
-        gain.connect(destination);
-        source.connect(gain);
-        if (input === "microphone") microphone = source;
-        gains.set(input, gain);
+      connect,
+      setApplication(track) {
+        application?.disconnect();
+        gains.get("application")?.disconnect();
+        gains.delete("application");
+        application = undefined;
+        if (track) connect("application", track);
       },
       setNoiseSuppression,
       setLevels(levels) {

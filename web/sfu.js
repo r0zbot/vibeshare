@@ -33,12 +33,25 @@ export async function publishFallback(access, signal, stream, source, encoding, 
       videoEncoding: preset,
       screenShareEncoding: preset,
     };
-    const audio = { source: screen ? Track.Source.ScreenShareAudio : Track.Source.Microphone };
-    await Promise.all(stream.getTracks().map((track) =>
-      room.localParticipant.publishTrack(track, track.kind === "video" ? video : audio),
-    ));
+    const participant = room.localParticipant;
+    let audio = stream.getAudioTracks()[0];
+    const publishAudio = (track, sourceKey) => participant.publishTrack(track, {
+      source: sourceKey === "screen" ? Track.Source.ScreenShareAudio : Track.Source.Microphone,
+    });
+    await Promise.all([
+      participant.publishTrack(stream.getVideoTracks()[0], video),
+      audio && publishAudio(audio, source),
+    ]);
     signal.throwIfAborted();
-    return room;
+    return {
+      room,
+      async replaceAudio(track, sourceKey) {
+        if (audio === track) return;
+        if (audio) await participant.unpublishTrack(audio, false);
+        audio = track;
+        if (audio) await publishAudio(audio, sourceKey);
+      },
+    };
   } catch (error) {
     await room.disconnect(false).catch(() => {});
     throw error;

@@ -27,7 +27,6 @@ const watchPath = window.location.pathname.match(/^\/watch\/([^/]+)$/);
 const roomIDPattern = /^[A-Za-z0-9_-]{24}$/;
 const namePattern = /^[a-z0-9]([a-z0-9-]{0,21}[a-z0-9])?$/;
 const presenterKey = "vibeshare.presenter";
-const viewerKey = "vibeshare.viewer";
 const resolutionKey = "vibeshare.resolution";
 const videoModeKey = "vibeshare.videoMode";
 const cameraKey = "vibeshare.camera";
@@ -118,7 +117,7 @@ async function refreshCameras() {
   if (version !== cameraListVersion) return;
   const cameras = devices.filter((device) => device.kind === "videoinput" && device.deviceId);
   const select = element("camera-device");
-  const preferredCamera = host?.sourceKey === "camera" ? host.cameraID : select.value;
+  const preferredCamera = host?.track ? host.cameraID : select.value;
   select.replaceChildren(new Option("Default camera", ""));
   cameras.forEach(({ deviceId, label }, index) => {
     select.add(new Option(label || "Camera " + (index + 1), deviceId));
@@ -131,8 +130,8 @@ async function refreshCameras() {
     select.add(missing);
   }
   select.value = preferredCamera;
-  if (host?.blank && !select.disabled) {
-    const off = new Option("Camera off", "", false, true);
+  if (host?.blank && !host.switching) {
+    const off = new Option("Video off", preferredCamera, false, true);
     off.disabled = true;
     select.add(off);
   }
@@ -207,13 +206,13 @@ function createBlackVideo() {
   };
 }
 
-async function turnOffCamera(session) {
+async function blankVideo(session) {
   // Cut capture before waiting for permission or opening another device.
   session.track.enabled = false;
   session.track.stop();
   try {
     session.blank ??= createBlackVideo();
-    await replaceCameraTrack(session, session.blank.track);
+    await replaceVideo(session, session.blank.track);
   } catch {
     if (host !== session) return;
     stopSharing();
@@ -221,16 +220,16 @@ async function turnOffCamera(session) {
   }
 }
 
-async function replaceCameraTrack(session, next) {
+async function replaceVideo(session, next) {
   // New viewers use the new track immediately, even during publication.
   session.stream.removeTrack(session.track);
   session.stream.addTrack(next);
   setCaptureTrack(session, next);
-  preview(session.stream, captureSources.camera.label);
+  preview(session.stream, captureSources[session.sourceKey].label);
 
   const updates = [];
   for (const peer of session.peers.values()) {
-    const sender = peer.pc.getSenders().find((candidate) => candidate.track?.kind === "video");
+    const sender = peer.videoSender;
     if (sender) {
       updates.push(sender.replaceTrack(next).catch((error) => {
         if (!peer.closed) throw error;
@@ -248,44 +247,131 @@ async function replaceCameraTrack(session, next) {
   }
   const results = await Promise.allSettled(updates);
   if (next.readyState === "ended" || results.some((result) => result.status === "rejected")) {
-    throw new Error("Camera switch failed");
+    throw new Error("Video switch failed");
   }
 }
 
-async function changeCamera() {
+function changeCamera() {
   const select = element("camera-device");
   const cameraID = select.value;
   const session = host;
   cameraMessage();
   writeBrowserState(cameraKey, cameraID || null);
-  if (!session?.track || session.sourceKey !== "camera" || select.disabled) return;
+  if (session?.track) switchSource("camera");
+}
 
-  session.cameraID = cameraID;
-  select.disabled = true;
-  setCaptureControlsDisabled(true);
-  try {
-    if (!session.blank) await turnOffCamera(session);
-    if (host !== session) return;
-    const video = videoConstraints(preferredResolution, preferredFrameRate, "camera", cameraID);
-    const stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
-    const next = stream.getVideoTracks()[0];
-    if (host !== session) {
-      next.stop();
-      return;
+function updateSourceControls(session) {
+  const camera = session.sourceKey === "camera";
+  element("switch-actions").hidden = false;
+  element("switch-screen").hidden = !camera && !session.blank;
+  element("switch-camera").hidden = camera && !session.blank;
+  element("switch-screen").disabled = Boolean(session.switching);
+  element("switch-camera").disabled = Boolean(session.switching);
+  element("camera-device").disabled = Boolean(session.switching);
+  setCaptureControlsDisabled(Boolean(session.switching));
+}
+
+async function captureSource(session, sourceKey, keepMic = false) {
+  const screen = sourceKey === "screen";
+  const cameraID = screen ? "" : session.cameraID;
+  const options = {
+    video: videoConstraints(preferredResolution, preferredFrameRate, sourceKey, cameraID),
+    audio: screen ? session.includeAudio : !session.advancedAudio && !keepMic && session.includeAudio && microphoneConstraints,
+  };
+  if (screen) {
+    options.selfBrowserSurface = "exclude";
+    if (session.includeAudio) {
+      options.systemAudio = "include";
+      options.windowAudio = "window";
     }
-    await replaceCameraTrack(session, next);
+  }
+  return navigator.mediaDevices[captureSources[sourceKey].method](options);
+}
+
+async function replaceAudio(session, track) {
+  if (session.mixer) {
+    session.applicationTrack?.stop();
+    session.applicationTrack = track;
+    session.mixer.setApplication(track);
+    updateAudioLevels();
+    track = track || session.hasMicrophone ? session.mixer.track : undefined;
+  }
+  if (session.stream.getAudioTracks()[0] === track) return;
+  for (const old of session.stream.getAudioTracks()) {
+    if (old !== session.mixer?.track) old.stop();
+    session.stream.removeTrack(old);
+  }
+  if (track) session.stream.addTrack(track);
+  const updates = [];
+  for (const peer of session.peers.values()) {
+    if (peer.audioSender) {
+      updates.push(peer.audioSender.replaceTrack(track ?? null).catch((error) => {
+        if (!peer.closed) throw error;
+      }));
+    }
+  }
+  const fallback = session.fallback;
+  if (fallback) {
+    updates.push(fallback.ready.then(() => {
+      if (session.fallback === fallback) return fallback.replaceAudio(track, session.sourceKey);
+    }));
+  }
+  const results = await Promise.allSettled(updates);
+  if (results.some((result) => result.status === "rejected")) throw new Error("Audio switch failed");
+}
+
+async function switchSource(sourceKey) {
+  const session = host;
+  if (!session?.track || session.switching) return;
+  const camera = sourceKey === "camera";
+  const keepMic = !session.mixer && (session.hasMicrophone ||
+    (camera && session.sourceKey === "camera" && session.stream.getAudioTracks().length > 0));
+  session.switching = true;
+  if (camera) session.cameraID = element("camera-device").value;
+  updateSourceControls(session);
+  cameraMessage();
+  showHostMessage("");
+  let stream;
+  try {
+    const blanking = session.blank ? undefined : blankVideo(session);
+    const silence = keepMic ? undefined : replaceAudio(session);
+    // The browser requires the screen picker to open in the click handler.
+    const capture = captureSource(session, sourceKey, keepMic)
+      .then((captured) => {
+        if (host !== session) captured.getTracks().forEach((track) => track.stop());
+        return captured;
+      });
+    const results = await Promise.allSettled([blanking, silence, capture]);
+    stream = results[2].value;
+    if (host !== session) return;
+    if (results.some((result) => result.status === "rejected")) throw new Error("Capture failed");
+    session.sourceKey = sourceKey;
+    const audio = stream.getAudioTracks()[0];
+    if (keepMic) audio?.stop();
+    else await replaceAudio(session, audio);
+    if (host !== session) return;
+    await replaceVideo(session, stream.getVideoTracks()[0]);
     if (host !== session) return;
     session.blank.stop();
     session.blank = undefined;
+    if (session.room) {
+      session.room = { ...session.room, source: sourceKey };
+      rememberPresenter(session.room);
+    }
+    if (session.includeAudio && (!camera || !session.advancedAudio) && !session.stream.getAudioTracks().length) {
+      showHostMessage("This source is sharing video only.");
+    }
   } catch {
+    stream?.getTracks().forEach((track) => track.stop());
     if (host !== session) return;
-    if (session.track !== session.blank.track) await turnOffCamera(session);
-    if (host === session) cameraMessage("Camera off. Choose a webcam to resume video.");
+    if (session.track !== session.blank.track) await blankVideo(session);
+    if (!keepMic && host === session) await replaceAudio(session).catch(() => {});
+    if (host === session) showHostMessage("Video off. Choose a screen or camera to resume.");
   } finally {
     if (host === session) {
-      select.disabled = false;
-      setCaptureControlsDisabled(false);
-      refreshCameras();
+      session.switching = false;
+      updateSourceControls(session);
+      if (navigator.mediaDevices.enumerateDevices) refreshCameras();
     }
   }
 }
@@ -422,7 +508,7 @@ function preview(stream, label) {
 
 function showCaptureDetails(stream, label) {
   if (host?.blank && host.blank.track === host.track && stream) {
-    element("capture-details").textContent = stream.getAudioTracks().length ? "Camera off · With audio" : "Camera off";
+    element("capture-details").textContent = stream.getAudioTracks().length ? "Video off · With audio" : "Video off";
     return;
   }
   const { width, height } = stream?.getVideoTracks()[0].getSettings() ?? {};
@@ -467,6 +553,8 @@ async function changeCaptureSettings() {
   if (session?.track && !session.blank) {
     setCaptureControlsDisabled(true);
     element("camera-device").disabled = true;
+    element("switch-screen").disabled = true;
+    element("switch-camera").disabled = true;
     try {
       await session.track.applyConstraints(videoConstraints(resolution, frameRate, session.sourceKey));
     } catch {
@@ -479,8 +567,7 @@ async function changeCaptureSettings() {
       return;
     } finally {
       if (host === session) {
-        setCaptureControlsDisabled(false);
-        element("camera-device").disabled = false;
+        updateSourceControls(session);
       }
     }
     if (host !== session) return;
@@ -557,8 +644,7 @@ function changeVideoMode() {
 function updateVideoSenders(session) {
   if (!session?.track) return;
   for (const peer of session.peers.values()) {
-    const sender = peer.pc.getSenders().find((candidate) => candidate.track === session.track);
-    if (sender) updateVideoSender(sender);
+    updateVideoSender(peer.videoSender);
   }
   updateFallbackSenders(session);
 }
@@ -573,11 +659,15 @@ function setShareActions({ hidden, disabled }) {
   element("share-actions").hidden = hidden;
   element("start-screen").disabled = disabled;
   setCameraButtonsDisabled(disabled || listingCameras);
-  const liveCamera = host?.sourceKey === "camera" && host.track;
+  const live = Boolean(host?.track);
+  element("switch-actions").hidden = !live;
   element("camera-field").hidden = !navigator.mediaDevices?.getUserMedia
-    || !navigator.mediaDevices.enumerateDevices || (hidden && !liveCamera);
-  element("camera-device").disabled = disabled && !liveCamera;
-  if (liveCamera) showCameraAccessButton(false);
+    || !navigator.mediaDevices.enumerateDevices || (hidden && !live);
+  element("camera-device").disabled = disabled && !live;
+  if (live) {
+    showCameraAccessButton(false);
+    updateSourceControls(host);
+  }
   element("start-obs").disabled = disabled;
   element("include-audio").disabled = disabled;
   element("custom-name").disabled = disabled;
@@ -678,13 +768,14 @@ function disconnectPresenter(endRoom = false) {
     session?.controller.abort();
   }
   for (const peer of session?.peers.values() ?? []) peer.close();
-  if (session?.sourceKey === "camera") {
+  if (session) {
     session.blank?.stop();
     element("camera-device").value = session.cameraID;
   }
   if (session) stopFallbackPublisher(session);
   for (const track of session?.stream?.getTracks() ?? []) track.stop();
   for (const track of session?.audioInputs ?? []) track.stop();
+  session?.applicationTrack?.stop();
   session?.mixer?.close();
 }
 
@@ -720,14 +811,14 @@ async function startSharing(sourceKey) {
   }
 
   const includeAudio = element("include-audio").checked;
-  const cameraID = sourceKey === "camera" ? element("camera-device").value : "";
+  const cameraID = element("camera-device").value;
   const advancedAudio = element("audio-settings").open;
   const applicationAudio = sourceKey === "screen" && includeAudio;
   const microphone = advancedAudio && element("share-microphone").checked;
   const session = {
     controller: new AbortController(), peers: new Map(), room: presenterRoom,
     presenterID: crypto.randomUUID(), sourceKey, includeAudio, advancedAudio, name, cameraID,
-    mixer: advancedAudio && (applicationAudio || microphone) ? createAudioMixer() : null,
+    mixer: advancedAudio && (includeAudio || microphone) ? createAudioMixer() : null,
     audioInputs: [],
   };
   host = session;
@@ -739,24 +830,13 @@ async function startSharing(sourceKey) {
   showHostMessage("");
   status("host-state", source.prompt, "pending");
   try {
-    const options = {
-      video: videoConstraints(preferredResolution, preferredFrameRate, sourceKey, cameraID),
-      audio: sourceKey === "screen" ? applicationAudio : !advancedAudio && includeAudio && microphoneConstraints,
-    };
-    if (sourceKey === "screen") {
-      options.selfBrowserSurface = "exclude";
-      if (applicationAudio) {
-        options.systemAudio = "include";
-        options.windowAudio = "window";
-      }
-    }
-    const stream = await navigator.mediaDevices[source.method](options);
+    const stream = await captureSource(session, sourceKey);
     if (host !== session) {
       for (const track of stream.getTracks()) track.stop();
       return;
     }
     session.stream = stream;
-    if (sourceKey === "camera" && navigator.mediaDevices.enumerateDevices) refreshCameras();
+    if (navigator.mediaDevices.enumerateDevices) refreshCameras();
     setCaptureTrack(session, stream.getVideoTracks()[0]);
     cameraMessage();
     const notes = advancedAudio
@@ -789,7 +869,7 @@ async function startSharing(sourceKey) {
   } catch (error) {
     if (host === session) {
       let message = error.name === "NotAllowedError" ? source.denied : error.message;
-      if (cameraID && error.constraint === "deviceId") {
+      if (sourceKey === "camera" && cameraID && error.constraint === "deviceId") {
         message = "That webcam is unavailable. Choose another webcam or the default camera.";
         refreshCameras();
       } else if (sourceKey === "camera" && error.name === "NotFoundError") {
@@ -846,25 +926,25 @@ async function prepareShareAudio(session, applicationAudio, microphoneSelection)
     }
   }
 
-  if (applicationTrack || microphoneTrack) {
+  if (applicationTrack || microphoneTrack || session.mixer) {
     const mixer = session.mixer;
     if (await mixer?.ready) {
       if (host !== session) return notes;
       if (applicationTrack) {
-        session.audioInputs.push(applicationTrack);
-        mixer.connect("application", applicationTrack);
+        session.applicationTrack = applicationTrack;
+        mixer.setApplication(applicationTrack);
         session.stream.removeTrack(applicationTrack);
       }
       if (microphoneTrack) mixer.connect("microphone", microphoneTrack);
       session.hasMicrophone = Boolean(microphoneTrack);
-      session.stream.addTrack(mixer.track);
+      if (applicationTrack || microphoneTrack) session.stream.addTrack(mixer.track);
       return notes;
     }
     if (host !== session) return notes;
-    if (!applicationTrack) session.stream.addTrack(microphoneTrack);
+    if (!applicationTrack && microphoneTrack) session.stream.addTrack(microphoneTrack);
     else if (microphoneTrack) microphoneTrack.stop();
     session.hasMicrophone = Boolean(microphoneTrack && !applicationTrack);
-    notes.push("Audio mixing is unavailable in this browser. Only one audio source can be shared.");
+    if (applicationTrack || microphoneTrack) notes.push("Audio mixing is unavailable in this browser. Only one audio source can be shared.");
   }
   session.mixer?.close();
   session.mixer = null;
@@ -1011,9 +1091,10 @@ function startFallbackPublisher(session, viewer, access) {
   const onChange = () => { if (host === session) viewerCount(session); };
   fallback.ready = import("./sfu.js").then(({ publishFallback }) =>
     publishFallback(access, controller.signal, session.stream, session.sourceKey, videoEncoding(), onChange),
-  ).then((room) => {
+  ).then(({ room, replaceAudio }) => {
     if (session.fallback !== fallback) return;
     fallback.room = room;
+    fallback.replaceAudio = replaceAudio;
     updateFallbackSenders(session);
     onChange();
   }).catch(() => {
@@ -1036,8 +1117,12 @@ async function offerToViewer(session, id) {
     streams: [session.stream],
     sendEncodings: [videoEncoding()],
   });
-  for (const track of session.stream.getAudioTracks()) {
-    pc.addTransceiver(track, { direction: "sendonly", streams: [session.stream] });
+  peer.videoSender = sender;
+  if (session.includeAudio || session.hasMicrophone) {
+    const audio = session.stream.getAudioTracks()[0];
+    peer.audioSender = pc.addTransceiver(audio ?? "audio", {
+      direction: "sendonly", streams: [session.stream],
+    }).sender;
   }
   await pc.setLocalDescription(await pc.createOffer());
   await updateVideoSender(sender);
@@ -1068,10 +1153,9 @@ function setTheaterMode(enabled) {
   element("theater").disabled = !enabled && !watch?.played;
 }
 
-function endWatching(label, message, retry = true) {
+function endWatching(label, message) {
   const session = watch;
   watch = undefined;
-  if (label === "Ended") writeState(viewerKey, null);
   session?.controller.abort();
   session?.peer?.close();
   clearTimeout(session?.deadline);
@@ -1086,7 +1170,6 @@ function endWatching(label, message, retry = true) {
   if (document.fullscreenElement === element("player")) document.exitFullscreen().catch(() => {});
   element("viewer-placeholder").hidden = false;
   element("viewer-message").textContent = message;
-  element("retry").hidden = !retry;
   element("playback-details").textContent = "Waiting for video";
   status("viewer-state", label, label === "Ended" ? "" : "error");
 }
@@ -1095,40 +1178,30 @@ async function startWatching() {
   if (watch) return;
   const id = watchPath?.[1];
   if (!id || (!roomIDPattern.test(id) && !namePattern.test(id))) {
-    endWatching("Unavailable", "This viewing link is invalid.", false);
+    endWatching("Unavailable", "This viewing link is invalid.");
     return;
   }
   if (!window.RTCPeerConnection) {
-    endWatching("Unavailable", "This browser does not support WebRTC.", false);
+    endWatching("Unavailable", "This browser does not support WebRTC.");
     return;
   }
   const path = "/api/rooms/" + id;
-  const session = { controller: new AbortController(), id, joined: readState(viewerKey) === id };
+  const session = { controller: new AbortController() };
   watch = session;
-  const firstJoinDeadline = performance.now() + 8000;
   status("viewer-state", "Connecting", "pending");
   element("viewer-message").textContent = "Connecting to the presenter…";
-  element("retry").hidden = true;
   try {
     await reconnect(session.controller.signal, (connected) => connectViewer(session, path, connected), (error) => {
-      const waitingForHost = error.status === 404 && (session.joined || performance.now() < firstJoinDeadline);
-      if (watch !== session || (!retryable(error) && !waitingForHost)) return false;
-      const video = element("remote-video");
-      video.srcObject = null;
-      video.hidden = true;
-      refreshViewerAudio();
-      element("viewer-placeholder").hidden = false;
-      element("viewer-message").textContent = "Trying to reconnect to the presenter…";
-      element("playback-details").textContent = "Waiting for video";
-      status("viewer-state", "Reconnecting", "pending");
+      const waiting = error.status === 404 || error.status === 410;
+      if (watch !== session || (!retryable(error) && !waiting && error.status !== 409)) return false;
+      showViewerWaiting(session, waiting ? "Waiting for the presenter to start sharing…"
+        : error.status === 409 ? "This share is full. Waiting for a spot…" : "Trying to reconnect to the presenter…");
+      status("viewer-state", waiting ? "Waiting" : "Reconnecting", "pending");
       return true;
-    });
+    }, Infinity);
   } catch (error) {
     if (watch !== session) return;
-    if (error.status === 410) endWatching("Ended", "The presenter stopped sharing.");
-    else if (!retryable(error) && error.status !== 404) endWatching("Unavailable", error.message);
-    else if (!session.joined && error.status === 404) endWatching("Unavailable", error.message);
-    else endWatching("Disconnected", "The connection could not be restored.");
+    endWatching("Unavailable", error.message);
   }
 }
 
@@ -1140,6 +1213,8 @@ function playRemoteTrack(session, signal, track, receiver, fail) {
   if (track.kind === "audio") {
     refreshViewerAudio();
     track.addEventListener("ended", refreshViewerAudio, { signal });
+    track.addEventListener("mute", refreshViewerAudio, { signal });
+    track.addEventListener("unmute", refreshViewerAudio, { signal });
     return;
   }
   const video = element("remote-video");
@@ -1187,8 +1262,6 @@ async function connectViewer(session, path, connected) {
       if (signal.aborted) return;
       if (event.owner) session.owner = event.owner;
       if (event.type === "obs") {
-        session.joined = true;
-        writeState(viewerKey, session.id);
         const waiting = "Waiting for OBS to start streaming…";
         showViewerWaiting(session, waiting);
         import("./sfu.js").then(({ watchSFU }) =>
@@ -1206,8 +1279,6 @@ async function connectViewer(session, path, connected) {
           connected();
         }).catch(fail);
       } else if (event.type === "ready") {
-        session.joined = true;
-        writeState(viewerKey, session.id);
         const send = signalingPost(path, event.token, event.peer, signal);
         const peer = new PeerLink(event.iceServers ?? [], send, fail);
         session.peer = peer;
@@ -1226,7 +1297,13 @@ async function connectViewer(session, path, connected) {
             .then(([access, { watchSFU }]) =>
               watchSFU(access, signal,
                 (track, receiver) => playRemoteTrack(session, signal, track, receiver, fail),
-                (track) => { if (track.kind === "video" && session.played) fail(); }, fail),
+                (track) => {
+                  if (track.kind === "video" && session.played) fail();
+                  if (track.kind === "audio") {
+                    session.media.removeTrack(track);
+                    refreshViewerAudio();
+                  }
+                }, fail),
             ).catch(fail);
         };
         clearTimeout(session.deadline);
@@ -1249,7 +1326,7 @@ async function connectViewer(session, path, connected) {
           }
         };
       } else if (event.type === "ended") {
-        endWatching("Ended", "The presenter stopped sharing.");
+        throw Object.assign(new Error("The presenter stopped sharing."), { status: 410 });
       } else if (session.peer) {
         const peer = session.peer;
         try {
@@ -1322,7 +1399,7 @@ function measurePlayback(video) {
 }
 
 function refreshViewerAudio() {
-  const hasAudio = watch?.media.getAudioTracks().some((track) => track.readyState === "live");
+  const hasAudio = watch?.media.getAudioTracks().some((track) => track.readyState === "live" && !track.muted);
   element("audio-controls").hidden = !watch?.played || !hasAudio;
   element("viewer-audio-status").hidden = !watch?.played || hasAudio;
 }
@@ -1360,7 +1437,6 @@ function bindViewerVolume() {
 
 if (watchPath) {
   element("viewer").hidden = false;
-  element("retry").addEventListener("click", startWatching);
   element("remote-video").addEventListener("playing", showPlayingVideo);
   bindViewerVolume();
   const player = element("player");
@@ -1469,6 +1545,8 @@ if (watchPath) {
   micNoiseStrength.addEventListener("input", () => updateMicNoise(true));
   updateMicNoise();
   showPresenterIdle();
+  element("switch-screen").addEventListener("click", () => switchSource("screen"));
+  element("switch-camera").addEventListener("click", () => switchSource("camera"));
   element("start-screen").addEventListener("click", () => startSharing("screen"));
   element("start-camera").addEventListener("click", () => startSharing("camera"));
   element("start-obs").addEventListener("click", setupOBS);
