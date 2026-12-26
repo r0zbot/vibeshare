@@ -54,7 +54,12 @@ h1 {
 .panel { min-width: 0; overflow: hidden; border-radius: 16px; border: 1px solid var(--border); background: var(--surface); }
 .panel-header, .panel-footer { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .8rem 1rem; min-height: 54px; }
 h2 { margin: 0; font-size: 1rem; font-weight: 650; }
-.panel-footer { color: var(--muted); font-size: .875rem; }
+.panel-footer { color: var(--muted); font-size: .875rem; flex-wrap: wrap; }
+.video-details { min-width: 0; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.video-stats summary { color: var(--accent); cursor: pointer; }
+.video-stats summary:hover { color: #e8e0ff; }
+.video-stats .connections { white-space: pre-line; }
+#viewers { white-space: nowrap; }
 .status {
   display: inline-flex;
   align-items: center;
@@ -233,7 +238,6 @@ input::placeholder, .hint { color: var(--muted); }
 .notice { color: #ffc2c5; }
 .player { margin-top: 2rem; }
 .player .stage { min-height: 210px; max-height: 70vh; }
-.player .panel-footer { flex-wrap: wrap; }
 .viewer-actions, .audio-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
 .volume-control { display: flex; align-items: center; gap: .5rem; margin: 0; }
 .volume-control input { width: 5.5rem; margin: 0; accent-color: var(--accent); }

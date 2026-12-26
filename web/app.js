@@ -1,5 +1,6 @@
 import { PeerLink, auth, linkedController, receiveEvents, reconnect, request, signalingPost } from "./rtc.js";
 import { createAudioMixer } from "./audio.js";
+import { monitorVideo } from "./video-stats.js";
 
 const element = (id) => document.getElementById(id);
 const noVideoCap = -1;
@@ -749,6 +750,21 @@ function viewerCount(session) {
   element("viewers").textContent = count + (count === 1 ? " viewer" : " viewers");
 }
 
+function videoUploads(session) {
+  const uploads = [];
+  for (const peer of session.peers.values()) {
+    if (peer.pc.connectionState === "connected" && peer.videoSender) {
+      uploads.push({ label: "Direct " + (uploads.length + 1), endpoint: peer.videoSender });
+    }
+  }
+  const publications = session.fallback?.room?.localParticipant.videoTrackPublications.values() ?? [];
+  for (const publication of publications) {
+    const sender = publication.track?.sender;
+    if (sender) uploads.push({ label: "Relay", endpoint: sender });
+  }
+  return uploads;
+}
+
 function retryable(error) {
   return !error.status || error.status >= 500 || error.status === 408 || error.status === 429;
 }
@@ -813,6 +829,7 @@ function showPresenterIdle(message = "") {
 function disconnectPresenter(endRoom = false) {
   const session = host;
   host = undefined;
+  session?.stopStats?.();
   if (!watchPath) {
     updateAudioLevels();
     updateMicNoise();
@@ -915,6 +932,7 @@ async function startSharing(sourceKey) {
     updateAudioLevels();
     updateMicNoise();
     preview(stream, source.label);
+    session.stopStats = monitorVideo(element("send-stats"), "outbound", () => videoUploads(session));
     if (notes.length) showHostMessage(notes.join(" "));
     viewerCount(session);
     status("host-state", "Starting", "pending");
@@ -1279,6 +1297,7 @@ function playRemoteTrack(session, signal, track, receiver, fail) {
     track.addEventListener("unmute", refreshViewerAudio, { signal });
     return;
   }
+  session.videoReceiver = receiver;
   const video = element("remote-video");
   video.srcObject = media;
   video.hidden = false;
@@ -1425,10 +1444,21 @@ function showPlayingVideo() {
   element("fullscreen").disabled = !element("player").requestFullscreen && !video.webkitEnterFullscreen;
   refreshViewerAudio();
   status("viewer-state", "Live", "live");
-  session.stopStats = measurePlayback(video);
+  const stopPlayback = measurePlayback(video);
+  const stopReceiving = monitorVideo(element("receive-stats"), "inbound", () => [
+    { label: session.peer ? "Direct" : "Relay", endpoint: session.videoReceiver },
+  ]);
+  session.stopStats = () => {
+    stopPlayback();
+    stopReceiving();
+  };
 }
 
 function measurePlayback(video) {
+  const details = element("playback-details");
+  const playback = element("playback-fps");
+  details.textContent = video.videoWidth + " × " + video.videoHeight;
+  playback.textContent = "";
   let callback;
   let frames = 0;
   let lastFrames;
@@ -1450,7 +1480,8 @@ function measurePlayback(video) {
     const fps = frames === undefined || lastFrames === undefined || frames < lastFrames
       ? null : Math.round(1000 * (frames - lastFrames) / (now - lastTime));
     const size = video.videoWidth + " × " + video.videoHeight;
-    element("playback-details").textContent = fps === null ? size : size + " · " + fps + " FPS";
+    details.textContent = size;
+    playback.textContent = fps === null ? "" : "Playback · " + fps + " FPS";
     lastFrames = frames;
     lastTime = now;
   }, 1000);

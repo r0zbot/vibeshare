@@ -34,7 +34,13 @@
             <video id="preview" autoplay muted playsinline hidden aria-label="Local video preview"></video>
           </div>
           <div class="panel-footer">
-            <span id="capture-details">Video preview</span>
+            <div class="video-details">
+              <span id="capture-details">Video preview</span>
+              <details class="video-stats" id="send-stats" hidden>
+                <summary>Video out · <span></span></summary>
+                <div class="connections"></div>
+              </details>
+            </div>
             <span id="viewers" hidden>0 viewers</span>
           </div>
         </section>
@@ -212,7 +218,14 @@
           <video id="remote-video" autoplay muted playsinline hidden aria-label="Shared video"></video>
         </div>
         <div class="panel-footer">
-          <span id="playback-details">Waiting for video</span>
+          <div class="video-details">
+            <span id="playback-details">Waiting for video</span>
+            <details class="video-stats" id="receive-stats" hidden>
+              <summary>Video in · <span></span></summary>
+              <div class="connections"></div>
+              <span id="playback-fps"></span>
+            </details>
+          </div>
           <div class="viewer-actions">
             <span id="viewer-audio-status" hidden>No audio shared</span>
             <div class="audio-controls" id="audio-controls" hidden>

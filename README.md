@@ -112,6 +112,8 @@ The presenter can use **Share resolution** to choose a capture limit from 480p t
 
 **Video mode** defaults to **Motion**, which lets WebRTC lower resolution to keep playback smooth. Choose **Detail** to preserve sharp text and images when WebRTC needs to reduce frame rate. The presenter can change modes during a share, and VibeShare saves the choice in the browser profile.
 
-Uncapped capture requests 60 FPS as a preference. The viewer displays its playback resolution and measured FPS. Actual picture size and frame rate depend on the capture source, browser, hardware, and network. Use a moving source when measuring screen-sharing FPS because browsers can send fewer frames when the screen is static.
+Uncapped capture requests 60 FPS as a preference. Actual picture size and frame rate depend on the capture source, browser, hardware, and network. Use a moving source when measuring screen-sharing FPS because browsers can send fewer frames when the screen is static.
+
+Below the preview, **Video out** shows measured outgoing FPS and total video bitrate. Multiple direct connections may send at different frame rates, shown as a range. The shared relay upload counts once. **Video in** shows what each viewer receives. Expand either readout for connection details, including resolution, packet loss and round-trip time when available. Viewers can also compare the received FPS with actual playback FPS. Rates update about once a second and exclude audio. A dash means a measurement is unavailable or still starting.
 
 Each viewer on the peer-to-peer path has an independent WebRTC connection, so the host's upload and encoding load increase with each viewer on that path. The server allows four viewers per room. Rooms are held in memory and last while the presenter stays connected.
