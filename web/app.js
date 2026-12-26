@@ -591,6 +591,14 @@ async function copyField(inputID, buttonID) {
   }
 }
 
+function setTheaterMode(enabled) {
+  const player = element("player");
+  player.classList.toggle("theater", enabled);
+  player.classList.remove("hide-controls");
+  element("theater").textContent = enabled ? "Exit theater" : "Theater mode";
+  element("theater").disabled = !enabled && !watch?.played;
+}
+
 function endWatching(label, message, retry = true) {
   const session = watch;
   watch = undefined;
@@ -604,6 +612,7 @@ function endWatching(label, message, retry = true) {
   video.hidden = true;
   mutePlayback(true);
   refreshViewerAudio();
+  setTheaterMode(false);
   element("fullscreen").disabled = true;
   if (document.fullscreenElement === element("player")) document.exitFullscreen().catch(() => {});
   element("viewer-placeholder").hidden = false;
@@ -690,6 +699,7 @@ function showViewerWaiting(session, message) {
   element("viewer-placeholder").hidden = false;
   element("viewer-message").textContent = message;
   element("playback-details").textContent = "Waiting for video";
+  element("theater").disabled = !element("player").classList.contains("theater");
   element("fullscreen").disabled = true;
   status("viewer-state", "Connecting", "pending");
 }
@@ -803,6 +813,7 @@ function showPlayingVideo() {
   session.connected();
   clearTimeout(session.deadline);
   element("viewer-placeholder").hidden = true;
+  element("theater").disabled = false;
   element("fullscreen").disabled = !element("player").requestFullscreen && !video.webkitEnterFullscreen;
   refreshViewerAudio();
   status("viewer-state", "Live", "live");
@@ -883,14 +894,27 @@ if (watchPath) {
   element("retry").addEventListener("click", startWatching);
   element("remote-video").addEventListener("playing", showPlayingVideo);
   bindViewerVolume();
+  const player = element("player");
+  element("theater").addEventListener("click", () => {
+    setTheaterMode(!player.classList.contains("theater"));
+  });
+  element("remote-video").addEventListener("click", () => {
+    if (player.classList.contains("theater") && !document.fullscreenElement) {
+      player.classList.toggle("hide-controls");
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !document.fullscreenElement && player.classList.contains("theater")) {
+      setTheaterMode(false);
+    }
+  });
   element("fullscreen").addEventListener("click", () => {
-    const player = element("player");
     if (document.fullscreenElement === player) document.exitFullscreen().catch(() => {});
     else if (player.requestFullscreen) player.requestFullscreen().catch(() => {});
     else element("remote-video").webkitEnterFullscreen?.();
   });
   document.addEventListener("fullscreenchange", () => {
-    element("fullscreen").textContent = document.fullscreenElement === element("player") ? "Exit fullscreen" : "Fullscreen";
+    element("fullscreen").textContent = document.fullscreenElement === player ? "Exit fullscreen" : "Fullscreen";
   });
   window.addEventListener("pagehide", () => endWatching("Disconnected", "The viewer was closed."));
   window.addEventListener("pageshow", ({ persisted }) => {

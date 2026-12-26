@@ -169,18 +169,25 @@ input::placeholder, .hint { color: var(--muted); }
 .viewer-actions, .audio-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
 .volume-control { display: flex; align-items: center; gap: .5rem; margin: 0; }
 .volume-control input { width: 5.5rem; margin: 0; accent-color: var(--accent); }
-.player:fullscreen { width: 100%; height: 100%; margin: 0; border: 0; border-radius: 0; background: #000; }
-.player:fullscreen .panel-header { display: none; }
-.player:fullscreen .stage { position: absolute; inset: 0; min-height: 0; max-height: none; aspect-ratio: auto; border: 0; }
-.player:fullscreen video { background: #000; }
-.player:fullscreen .panel-footer {
+body:has(.player.theater) { overflow: hidden; }
+body:has(.player.theater) .topbar { visibility: hidden; }
+.player.theater { position: fixed; inset: 0; }
+.player:fullscreen #theater { display: none; }
+.player:is(.theater, :fullscreen) { width: 100%; height: 100%; margin: 0; border: 0; border-radius: 0; background: #000; }
+.player:is(.theater, :fullscreen) .panel-header { display: none; }
+.player:is(.theater, :fullscreen) .stage { position: absolute; inset: 0; min-height: 0; max-height: none; aspect-ratio: auto; border: 0; }
+.player:is(.theater, :fullscreen) video { background: #000; }
+.player:is(.theater, :fullscreen) .panel-footer {
   position: absolute;
   inset: auto 0 0;
   color: #fff;
   background: linear-gradient(transparent, rgb(0 0 0 / .85));
 }
 @media (hover: hover) {
-  .player:fullscreen .panel-footer:not(:hover, :has(:focus-visible)) { opacity: 0; }
+  .player:is(.theater, :fullscreen) .panel-footer:not(:hover, :has(:focus-visible)) { opacity: 0; }
+}
+@media (hover: none) {
+  .player.theater.hide-controls .panel-footer:not(:has(:focus-visible)) { opacity: 0; pointer-events: none; }
 }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
