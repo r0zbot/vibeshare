@@ -93,13 +93,18 @@ function cameraMessage(message = "") {
   notice.hidden = !message;
 }
 
+function showCameraAccessButton(show) {
+  element("list-cameras").hidden = !show;
+  element("camera-hint").hidden = !show;
+}
+
 async function refreshCameras() {
   const version = ++cameraListVersion;
   const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
   if (version !== cameraListVersion) return;
   const cameras = devices.filter((device) => device.kind === "videoinput" && device.deviceId);
   const select = element("camera-device");
-  const preferredCamera = select.value;
+  const preferredCamera = host?.sourceKey === "camera" ? host.cameraID : select.value;
   select.replaceChildren(new Option("Default camera", ""));
   cameras.forEach(({ deviceId, label }, index) => {
     select.add(new Option(label || "Camera " + (index + 1), deviceId));
@@ -112,9 +117,13 @@ async function refreshCameras() {
     select.add(missing);
   }
   select.value = preferredCamera;
-  element("list-cameras").hidden = named;
-  element("camera-hint").hidden = named;
-  if (named) cameraMessage();
+  if (host?.blank && !select.disabled) {
+    const off = new Option("Camera off", "", false, true);
+    off.disabled = true;
+    select.add(off);
+  }
+  showCameraAccessButton(!named && !host?.track);
+  if (named && !host) cameraMessage();
   return cameras.length;
 }
 
@@ -152,14 +161,119 @@ function setupCameraPicker() {
   if (typeof saved === "string" && saved) {
     element("camera-device").add(new Option("Saved camera", saved, false, true));
   }
-  element("camera-field").hidden = false;
-  element("camera-device").addEventListener("change", (event) => {
-    writeBrowserState(cameraKey, event.target.value || null);
-    cameraMessage();
-  });
+  element("camera-device").addEventListener("change", changeCamera);
   element("list-cameras").addEventListener("click", listCameras);
   devices.addEventListener("devicechange", refreshCameras);
-  refreshCameras();
+}
+
+function setCaptureTrack(session, track) {
+  session.track = track;
+  track.contentHint = preferredVideoMode;
+  track.addEventListener("ended", () => {
+    if (host === session && session.track === track) stopSharing();
+  });
+}
+
+function createBlackVideo() {
+  // Keep sending black frames so viewers don't freeze on the last webcam image.
+  const canvas = document.createElement("canvas");
+  canvas.width = 640;
+  canvas.height = 360;
+  const context = canvas.getContext("2d");
+  const paint = () => context.fillRect(0, 0, canvas.width, canvas.height);
+  const track = canvas.captureStream(2).getVideoTracks()[0];
+  paint();
+  const timer = setInterval(paint, 500);
+  return {
+    track,
+    stop() {
+      clearInterval(timer);
+      track.stop();
+    },
+  };
+}
+
+async function turnOffCamera(session) {
+  // Cut capture before waiting for permission or opening another device.
+  session.track.enabled = false;
+  session.track.stop();
+  try {
+    session.blank ??= createBlackVideo();
+    await replaceCameraTrack(session, session.blank.track);
+  } catch {
+    if (host !== session) return;
+    stopSharing();
+    showHostMessage("Sharing stopped because the video couldn’t be blanked for everyone.");
+  }
+}
+
+async function replaceCameraTrack(session, next) {
+  // New viewers use the new track immediately, even during publication.
+  session.stream.removeTrack(session.track);
+  session.stream.addTrack(next);
+  setCaptureTrack(session, next);
+  preview(session.stream, captureSources.camera.label);
+
+  const updates = [];
+  for (const peer of session.peers.values()) {
+    const sender = peer.pc.getSenders().find((candidate) => candidate.track?.kind === "video");
+    if (sender) {
+      updates.push(sender.replaceTrack(next).catch((error) => {
+        if (!peer.closed) throw error;
+      }));
+    }
+  }
+  const fallback = session.fallback;
+  if (fallback) {
+    updates.push(fallback.ready.then(async () => {
+      if (session.fallback !== fallback) return;
+      for (const publication of fallback.room.localParticipant.videoTrackPublications.values()) {
+        await publication.track.replaceTrack(next);
+      }
+    }));
+  }
+  const results = await Promise.allSettled(updates);
+  if (next.readyState === "ended" || results.some((result) => result.status === "rejected")) {
+    throw new Error("Camera switch failed");
+  }
+}
+
+async function changeCamera() {
+  const select = element("camera-device");
+  const cameraID = select.value;
+  const session = host;
+  cameraMessage();
+  writeBrowserState(cameraKey, cameraID || null);
+  if (!session?.track || session.sourceKey !== "camera" || select.disabled) return;
+
+  session.cameraID = cameraID;
+  select.disabled = true;
+  element("share-resolution").disabled = true;
+  try {
+    if (!session.blank) await turnOffCamera(session);
+    if (host !== session) return;
+    const video = videoConstraints(preferredResolution, "camera", cameraID);
+    const stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+    const next = stream.getVideoTracks()[0];
+    if (host !== session) {
+      next.stop();
+      return;
+    }
+    await replaceCameraTrack(session, next);
+    if (host !== session) return;
+    session.blank.stop();
+    session.blank = undefined;
+  } catch {
+    if (host !== session) return;
+    if (session.track !== session.blank.track) await turnOffCamera(session);
+    if (host === session) cameraMessage("Camera off. Choose a webcam to resume video.");
+  } finally {
+    if (host === session) {
+      select.disabled = false;
+      element("share-resolution").disabled = false;
+      refreshCameras();
+    }
+  }
 }
 
 function selectedName() {
@@ -212,13 +326,17 @@ function preview(stream, label) {
 }
 
 function showCaptureDetails(stream, label) {
+  if (host?.blank && host.blank.track === host.track && stream) {
+    element("capture-details").textContent = stream.getAudioTracks().length ? "Camera off · With audio" : "Camera off";
+    return;
+  }
   const { width, height } = stream?.getVideoTracks()[0].getSettings() ?? {};
   element("capture-details").textContent = width && height
     ? label + " · " + width + " × " + height + (stream.getAudioTracks().length ? " · With audio" : "")
     : label ?? "Video preview";
 }
 
-function videoConstraints(resolution, sourceKey) {
+function videoConstraints(resolution, sourceKey, cameraID) {
   const width = resolutionWidths[resolution];
   const height = Number(resolution);
   const constraints = {
@@ -227,6 +345,7 @@ function videoConstraints(resolution, sourceKey) {
     height: { ideal: height, max: height },
   };
   if (sourceKey === "camera") constraints.resizeMode = { ideal: "crop-and-scale" };
+  if (cameraID) constraints.deviceId = { exact: cameraID };
   return constraints;
 }
 
@@ -236,8 +355,9 @@ async function changeShareResolution() {
   const feedback = element("resolution-error");
   feedback.hidden = true;
   const session = host;
-  if (session?.track) {
+  if (session?.track && !session.blank) {
     select.disabled = true;
+    element("camera-device").disabled = true;
     try {
       await session.track.applyConstraints(videoConstraints(resolution, session.sourceKey));
     } catch {
@@ -247,7 +367,10 @@ async function changeShareResolution() {
       }
       return;
     } finally {
-      if (host === session) select.disabled = false;
+      if (host === session) {
+        select.disabled = false;
+        element("camera-device").disabled = false;
+      }
     }
     if (host !== session) return;
     showCaptureDetails(session.stream, captureSources[session.sourceKey].label);
@@ -287,7 +410,11 @@ function setShareActions({ hidden, disabled }) {
   element("share-actions").hidden = hidden;
   element("start-screen").disabled = disabled;
   setCameraButtonsDisabled(disabled || listingCameras);
-  element("camera-device").disabled = disabled;
+  const liveCamera = host?.sourceKey === "camera" && host.track;
+  element("camera-field").hidden = !navigator.mediaDevices?.getUserMedia
+    || !navigator.mediaDevices.enumerateDevices || (hidden && !liveCamera);
+  element("camera-device").disabled = disabled && !liveCamera;
+  if (liveCamera) showCameraAccessButton(false);
   element("start-obs").disabled = disabled;
   element("include-audio").disabled = disabled;
   element("custom-name").disabled = disabled;
@@ -339,6 +466,8 @@ function showPresenterIdle(message = "") {
   preview(null);
   status("host-state", paused ? "Paused" : "Idle");
   setShareActions({ hidden: false, disabled: false });
+  cameraMessage();
+  if (!element("camera-field").hidden) refreshCameras();
   element("share-resolution").value = preferredResolution;
   element("share-resolution").disabled = false;
   element("resolution-error").hidden = true;
@@ -374,6 +503,10 @@ function disconnectPresenter(endRoom = false) {
     session?.controller.abort();
   }
   for (const peer of session?.peers.values() ?? []) peer.close();
+  if (session?.sourceKey === "camera") {
+    session.blank?.stop();
+    element("camera-device").value = session.cameraID;
+  }
   if (session) stopFallbackPublisher(session);
   for (const track of session?.stream?.getTracks() ?? []) track.stop();
 }
@@ -413,7 +546,7 @@ async function startSharing(sourceKey) {
   const cameraID = sourceKey === "camera" ? element("camera-device").value : "";
   const session = {
     controller: new AbortController(), peers: new Map(), room: presenterRoom,
-    presenterID: crypto.randomUUID(), sourceKey, includeAudio, name,
+    presenterID: crypto.randomUUID(), sourceKey, includeAudio, name, cameraID,
   };
   host = session;
   setShareActions({ hidden: false, disabled: true });
@@ -424,10 +557,9 @@ async function startSharing(sourceKey) {
   status("host-state", source.prompt, "pending");
   try {
     const options = {
-      video: videoConstraints(preferredResolution, sourceKey),
+      video: videoConstraints(preferredResolution, sourceKey, cameraID),
       audio: includeAudio,
     };
-    if (cameraID) options.video.deviceId = { exact: cameraID };
     if (sourceKey === "screen") {
       options.selfBrowserSurface = "exclude";
       if (includeAudio) {
@@ -442,11 +574,8 @@ async function startSharing(sourceKey) {
     }
     session.stream = stream;
     if (sourceKey === "camera" && navigator.mediaDevices.enumerateDevices) refreshCameras();
-    session.track = stream.getVideoTracks()[0];
-    session.track.contentHint = preferredVideoMode;
-    session.track.addEventListener("ended", () => {
-      if (host === session) stopSharing();
-    });
+    setCaptureTrack(session, stream.getVideoTracks()[0]);
+    cameraMessage();
     preview(stream, source.label);
     if (includeAudio && !stream.getAudioTracks().length) {
       showHostMessage("No audio was captured. Choose a source that offers audio and enable it in the browser’s sharing picker.");
@@ -510,7 +639,7 @@ async function setupOBS() {
     showPresenterIdle(error.message || "Could not set up OBS sharing.");
     if (presenterRoom?.obsActive) {
       element("new-link").hidden = true;
-      element("share-actions").hidden = true;
+      setShareActions({ hidden: true, disabled: false });
       element("stop-obs").hidden = false;
       element("link-section").hidden = true;
     }
@@ -627,7 +756,7 @@ function startFallbackPublisher(session, viewer, access) {
   const fallback = { controller, viewers: new Set([viewer]) };
   session.fallback = fallback;
   const onChange = () => { if (host === session) viewerCount(session); };
-  import("./sfu.js").then(({ publishFallback }) =>
+  fallback.ready = import("./sfu.js").then(({ publishFallback }) =>
     publishFallback(access, controller.signal, session.stream, session.sourceKey, onChange),
   ).then((room) => {
     if (session.fallback !== fallback) return;

@@ -58,18 +58,18 @@
               <option value="detail">Detail · sharper text and images</option>
             </select>
           </div>
-          <div id="share-actions" class="share-actions">
-            <div class="capture-field" id="camera-field" hidden>
-              <label for="camera-device">Webcam</label>
-              <div class="link-field">
-                <select id="camera-device">
-                  <option value="">Default camera</option>
-                </select>
-                <button type="button" id="list-cameras" aria-describedby="camera-hint">Show cameras</button>
-              </div>
-              <p class="hint" id="camera-hint">Listing webcams turns on your camera briefly. No video is shared.</p>
-              <p class="notice" id="camera-error" role="status" hidden></p>
+          <div class="capture-field" id="camera-field" hidden>
+            <label for="camera-device">Webcam</label>
+            <div class="link-field">
+              <select id="camera-device">
+                <option value="">Default camera</option>
+              </select>
+              <button type="button" id="list-cameras" aria-describedby="camera-hint">Show cameras</button>
             </div>
+            <p class="hint" id="camera-hint">Listing webcams turns on your camera briefly. No video is shared.</p>
+            <p class="notice" id="camera-error" role="status" hidden></p>
+          </div>
+          <div id="share-actions" class="share-actions">
             <div id="name-field">
               <label for="custom-name">Custom link (optional)</label>
               <div class="link-field name-field">

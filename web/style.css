@@ -119,7 +119,6 @@ video { position: absolute; width: 100%; height: 100%; inset: 0; object-fit: con
   font-size: .875rem;
 }
 .share-actions { display: grid; gap: .55rem; }
-#camera-field { min-width: 0; margin-bottom: .5rem; }
 #camera-device { min-width: 0; }
 #list-cameras { white-space: nowrap; }
 #camera-field .hint { margin-top: .4rem; }
