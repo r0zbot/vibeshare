@@ -470,6 +470,10 @@ async function createRoom(name, signal) {
   return { ...await response.json(), name };
 }
 
+function updateSliderFill(slider) {
+  slider.style.setProperty("--level", slider.value + "%");
+}
+
 function updateAudioLevels(remember = false) {
   const levels = {};
   for (const input of ["application", "microphone"]) {
@@ -477,7 +481,7 @@ function updateAudioLevels(remember = false) {
     slider.disabled = Boolean(host?.audioPrepared && !host.mixer)
       || (input === "microphone" && !element("share-microphone").checked);
     levels[input] = slider.valueAsNumber / 100;
-    element(input + "-level-value").value = slider.value + "%";
+    updateSliderFill(slider);
   }
   host?.mixer?.setLevels(levels);
   if (remember) writeBrowserState(audioLevelsKey, levels);
@@ -490,7 +494,7 @@ function updateMicNoise(remember = false) {
   const strength = slider.valueAsNumber / 100;
   toggle.disabled = !element("share-microphone").checked || Boolean(session?.audioPrepared && !session.hasMicrophone);
   slider.disabled = toggle.disabled || !toggle.checked;
-  element("mic-noise-strength-value").value = slider.value + "%";
+  updateSliderFill(slider);
   if (remember) writeBrowserState(micNoiseKey, { enabled: toggle.checked, strength });
 
   const feedback = element("mic-noise-status");
@@ -1513,7 +1517,7 @@ function bindViewerVolume() {
   function applyLevel() {
     const level = volume.valueAsNumber;
     if (level > 0) lastAudibleVolume = level;
-    volume.style.setProperty("--level", level + "%");
+    updateSliderFill(volume);
     video.volume = level / 100;
   }
   applyLevel();

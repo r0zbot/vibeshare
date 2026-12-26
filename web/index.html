@@ -103,8 +103,7 @@
               <div id="mixer-settings" hidden>
                 <div class="audio-level">
                   <label for="application-level">Application audio level</label>
-                  <output for="application-level" id="application-level-value">100%</output>
-                  <input id="application-level" type="range" min="0" max="100" value="100">
+                  <input class="audio-slider" id="application-level" type="range" min="0" max="100" value="100">
                 </div>
                 <label class="audio-option">
                   <input id="share-microphone" type="checkbox">
@@ -120,8 +119,7 @@
                 </div>
                 <div class="audio-level">
                   <label for="microphone-level">Microphone level</label>
-                  <output for="microphone-level" id="microphone-level-value">100%</output>
-                  <input id="microphone-level" type="range" min="0" max="100" value="100">
+                  <input class="audio-slider" id="microphone-level" type="range" min="0" max="100" value="100">
                 </div>
                 <label class="audio-option">
                   <input id="mic-noise" type="checkbox" aria-describedby="mic-noise-hint">
@@ -130,8 +128,7 @@
                 <p class="hint" id="mic-noise-hint">RNNoise runs locally and adds about 30 ms of delay while active. VibeShare requests browser noise suppression off, but your browser or device may still filter your voice.</p>
                 <div class="audio-level noise-strength">
                   <label for="mic-noise-strength">Suppression strength</label>
-                  <output for="mic-noise-strength" id="mic-noise-strength-value">100%</output>
-                  <input id="mic-noise-strength" type="range" min="0" max="100" value="100" disabled>
+                  <input class="audio-slider" id="mic-noise-strength" type="range" min="0" max="100" value="100" disabled>
                 </div>
                 <p class="notice" id="mic-noise-status" role="status" hidden></p>
               </div>
@@ -236,7 +233,7 @@
                   <path class="sound-on" d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>
                 </svg>
               </button>
-              <input id="volume" type="range" min="0" max="100" value="80" aria-label="Volume">
+              <input class="audio-slider" id="volume" type="range" min="0" max="100" value="80" aria-label="Volume">
               <span id="device-volume" hidden>Use device volume</span>
             </div>
             <button type="button" id="theater" disabled>Theater mode</button>
