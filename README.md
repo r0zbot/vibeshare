@@ -46,6 +46,26 @@ After a short connection outage or server restart, the presenter and viewers rec
 
 VibeShare saves the last viewing link in the browser profile so it survives refreshes and browser restarts. Choose **Resume screen share** or **Resume camera share** to start capture on that link again. **Stop sharing** ends the current broadcast, and viewers can reopen the same link when the next broadcast starts. Choose **Use a new link** to generate a different URL for your next share.
 
+### Custom viewing links
+
+Enter a name before starting a share to get a link like `/watch/daniel-demo`. Names use 1–23 letters or digits with optional internal hyphens and are converted to lowercase. Leave the field blank for a random link. Choose **Use a new link** to change a saved name.
+
+The single signaling Machine holds names in RAM. The first presenter to claim an available name gets it. A browser disconnect, **Stop sharing**, **Turn off OBS sharing** or a server restart releases the name. Someone else can then use that URL. Resume attempts to reclaim the name. For OBS, reopen the presenter page after a signaling restart to reconnect the name to the existing ingress.
+
+### Usage metrics
+
+VibeShare logs generated and custom viewing paths on creation, browser host connections, OBS setup, page opens and viewer joins. Anyone with log or metrics access can see the viewing links. Host tokens, OBS keys and query strings are excluded.
+
+Fly scrapes the private listener at `:9091/metrics`. For local use set `METRICS_ADDR=127.0.0.1:9091`. In [Fly Grafana Explore](https://fly-metrics.net/explore), select Prometheus and query:
+
+```promql
+vibeshare_url_events_total{app="vibeshare"}
+sum by (event) (increase(vibeshare_events_total{app="vibeshare"}[1h]))
+vibeshare_viewers{app="vibeshare"}
+```
+
+URL series have `url`, `kind` (custom or generated) and `event` (create, host, obs, open or join) labels. Opens count valid watch page requests, including unavailable links. Joins count accepted viewer connections including reconnects. Each scrape covers up to 2,048 distinct paths, evicting the oldest entries first. Aggregate counters cover the whole process lifetime. Additional metrics track connected browser hosts, loaded OBS rooms, SFU fallbacks, name conflicts and viewer rejections.
+
 ### Other hosts
 
 For example, point your domain at the server and run VibeShare on its default loopback address. Use this Caddy configuration with your own domain. [Caddy reverse proxy documentation](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)

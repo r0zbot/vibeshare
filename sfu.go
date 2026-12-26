@@ -93,6 +93,7 @@ func (s *signalingServer) requestSFU(w http.ResponseWriter, current *room, id st
 			return
 		}
 		viewer.usingSFU = true
+		s.metrics.fallbacks++
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(s.sfu.access(current.sfuRoom, id, false))

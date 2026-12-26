@@ -6,6 +6,11 @@ primary_region = "gru"
 
 [env]
   OBS_ENABLED = "true"
+  METRICS_ADDR = ":9091"
+
+[metrics]
+  port = 9091
+  path = "/metrics"
 
 [http_service]
   internal_port = 8080

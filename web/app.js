@@ -23,6 +23,7 @@ const captureSources = {
 };
 const watchPath = window.location.pathname.match(/^\/watch\/([^/]+)$/);
 const roomIDPattern = /^[A-Za-z0-9_-]{24}$/;
+const namePattern = /^[a-z0-9]([a-z0-9-]{0,21}[a-z0-9])?$/;
 const presenterKey = "vibeshare.presenter";
 const viewerKey = "vibeshare.viewer";
 const resolutionKey = "vibeshare.resolution";
@@ -67,6 +68,7 @@ function writeBrowserState(key, value) {
 function savedPresenter() {
   const room = readBrowserState(presenterKey);
   if (room && typeof room.id === "string" && roomIDPattern.test(room.id)
+      && (!room.name || (typeof room.name === "string" && namePattern.test(room.name)))
       && typeof room.token === "string" && /^[A-Za-z0-9_-]{43}$/.test(room.token)
       && (room.source === "obs" || Object.hasOwn(captureSources, room.source))) return room;
   return null;
@@ -82,8 +84,33 @@ function restoreAudioChoice() {
   option.checked = typeof presenterRoom?.includeAudio === "boolean" ? presenterRoom.includeAudio : option.defaultChecked;
 }
 
+function selectedName() {
+  if (presenterRoom) return presenterRoom.name || "";
+  const input = element("custom-name");
+  const name = input.value.trim().toLowerCase();
+  if (name && !namePattern.test(name)) {
+    showHostMessage("Use 1–23 letters, digits or hyphens. Start and end with a letter or digit.");
+    input.focus();
+    return null;
+  }
+  input.value = name;
+  return name;
+}
+
+function roomHeaders(room) {
+  const headers = auth(room.token);
+  if (room.name) headers["X-VibeShare-Name"] = room.name;
+  return headers;
+}
+
+async function createRoom(name, signal) {
+  const headers = name ? { "X-VibeShare-Name": name } : {};
+  const response = await request("/api/rooms", { method: "POST", headers, signal });
+  return { ...await response.json(), name };
+}
+
 function presenterHeaders(session) {
-  return { ...auth(session.room.token), "X-VibeShare-Presenter": session.presenterID };
+  return { ...roomHeaders(session.room), "X-VibeShare-Presenter": session.presenterID };
 }
 
 function status(id, label, state = "") {
@@ -184,6 +211,7 @@ function setShareActions({ hidden, disabled }) {
   element("start-camera").disabled = disabled;
   element("start-obs").disabled = disabled;
   element("include-audio").disabled = disabled;
+  element("custom-name").disabled = disabled;
 }
 
 function viewerCount(session) {
@@ -200,7 +228,9 @@ function retryable(error) {
 function showShareLink() {
   const copy = element("copy");
   clearTimeout(copyTimers.get(copy));
-  const id = presenterRoom?.id;
+  const id = presenterRoom?.name || presenterRoom?.id;
+  element("link-section").hidden = !id;
+  element("name-field").hidden = Boolean(id);
   element("share-link").value = id ? new URL("/watch/" + id, window.location.origin).href : "";
   copy.disabled = !id;
   copy.textContent = "Copy";
@@ -209,6 +239,7 @@ function showShareLink() {
 function showOBSSettings(settings) {
   const active = Boolean(settings);
   element("obs-settings").hidden = !active;
+  element("stop-obs").hidden = !active;
   element("resolution-field").hidden = active;
   element("video-mode-field").hidden = active;
   element("obs-server").value = settings?.server ?? "";
@@ -236,6 +267,9 @@ function showPresenterIdle(message = "") {
   element("start-camera").textContent = presenterRoom?.source === "camera" ? "Resume camera share" : "Share camera";
   element("start-obs").hidden = !obsEnabled;
   element("resume-hint").hidden = !paused;
+  element("resume-hint").textContent = presenterRoom?.name
+    ? "Resume if this name is available. Anyone can claim it while you’re away."
+    : "Choose a source to resume with the same viewing link.";
   element("new-link").hidden = !paused;
   element("stop").hidden = true;
   showShareLink();
@@ -273,12 +307,15 @@ function stopSharing() {
 function useNewLink() {
   if (host || obsBusy || presenterRoom?.obsActive) return;
   rememberPresenter(null);
+  element("custom-name").value = "";
   restoreAudioChoice();
   showPresenterIdle();
 }
 
 async function startSharing(sourceKey) {
   if (host || obsBusy || presenterRoom?.obsActive) return;
+  const name = selectedName();
+  if (name === null) return;
   const source = captureSources[sourceKey];
   if (!window.isSecureContext) {
     showHostMessage("Sharing requires HTTPS or localhost.");
@@ -296,7 +333,7 @@ async function startSharing(sourceKey) {
   const includeAudio = element("include-audio").checked;
   const session = {
     controller: new AbortController(), peers: new Map(), room: presenterRoom,
-    presenterID: crypto.randomUUID(), sourceKey, includeAudio,
+    presenterID: crypto.randomUUID(), sourceKey, includeAudio, name,
   };
   host = session;
   setShareActions({ hidden: false, disabled: true });
@@ -367,23 +404,29 @@ async function startSharing(sourceKey) {
 
 async function setupOBS() {
   if (!obsEnabled || host || obsBusy) return;
+  const name = selectedName();
+  if (name === null) return;
   obsBusy = true;
   setShareActions({ hidden: false, disabled: true });
   status("host-state", "Setting up OBS", "pending");
   showHostMessage("");
   try {
     await pendingStop;
-    const room = presenterRoom ?? await (await request("/api/rooms", {
-      method: "POST", signal: AbortSignal.timeout(10_000),
-    })).json();
+    const room = presenterRoom ?? await createRoom(name, AbortSignal.timeout(10_000));
     const response = await request("/api/rooms/" + room.id + "/obs", {
-      method: "POST", headers: auth(room.token), signal: AbortSignal.timeout(12_000),
+      method: "POST", headers: roomHeaders(room), signal: AbortSignal.timeout(12_000),
     });
     const settings = await response.json();
     rememberPresenter({ ...room, source: "obs", obsActive: true });
     showOBSSettings(settings);
   } catch (error) {
     showPresenterIdle(error.message || "Could not set up OBS sharing.");
+    if (presenterRoom?.obsActive) {
+      element("new-link").hidden = true;
+      element("share-actions").hidden = true;
+      element("stop-obs").hidden = false;
+      element("link-section").hidden = true;
+    }
   } finally {
     obsBusy = false;
   }
@@ -417,11 +460,10 @@ async function connectHost(session, connected) {
     const attempt = linkedController(signal);
     const deadline = setTimeout(() => attempt.abort(), 15_000);
     try {
-      const response = await request("/api/rooms", { method: "POST", signal: attempt.signal });
-      const { id, token } = await response.json();
+      const room = await createRoom(session.name, attempt.signal);
       if (host !== session) return;
-      session.room = { id, token, source: session.sourceKey, includeAudio: session.includeAudio };
-      rememberPresenter(session.room);
+      session.room = { ...room, source: session.sourceKey, includeAudio: session.includeAudio };
+      if (!session.name) rememberPresenter(session.room);
     } finally {
       clearTimeout(deadline);
       attempt.abort();
@@ -574,7 +616,7 @@ function endWatching(label, message, retry = true) {
 async function startWatching() {
   if (watch) return;
   const id = watchPath?.[1];
-  if (!id || !roomIDPattern.test(id)) {
+  if (!id || (!roomIDPattern.test(id) && !namePattern.test(id))) {
     endWatching("Unavailable", "This viewing link is invalid.", false);
     return;
   }
@@ -661,8 +703,10 @@ async function connectViewer(session, path, connected) {
   const fail = () => attempt.abort();
   session.deadline = setTimeout(fail, 25_000);
   try {
-    await receiveEvents(path + "/watch", { signal }, async (event) => {
+    const headers = session.owner ? { "X-VibeShare-Owner": session.owner } : {};
+    await receiveEvents(path + "/watch", { signal, headers }, async (event) => {
       if (signal.aborted) return;
+      if (event.owner) session.owner = event.owner;
       if (event.type === "obs") {
         session.joined = true;
         writeState(viewerKey, session.id);

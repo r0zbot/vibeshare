@@ -75,7 +75,18 @@ func (s *signalingServer) obsSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reserved := false
+	var previousName string
+	name := r.Header.Get("X-VibeShare-Name")
 	if r.Method == http.MethodPost {
+		if current != nil && current.obs && current.name != "" && current.name != name {
+			s.mu.Unlock()
+			http.Error(w, "Turn off OBS sharing before changing names.", http.StatusConflict)
+			return
+		}
+		if !s.nameAvailable(w, id, name) {
+			s.mu.Unlock()
+			return
+		}
 		if current == nil {
 			if len(s.rooms) >= maxRooms {
 				s.mu.Unlock()
@@ -87,6 +98,8 @@ func (s *signalingServer) obsSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		reserved = !current.obs
 		current.obs = true
+		previousName = current.name
+		current.name = name
 	}
 	s.mu.Unlock()
 
@@ -105,9 +118,13 @@ func (s *signalingServer) obsSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		log.Printf("OBS settings: %v", err)
-		if reserved {
+		if r.Method == http.MethodPost {
 			s.mu.Lock()
-			s.closeRoom(current, "")
+			if reserved {
+				s.closeRoom(current, "")
+			} else {
+				current.name = previousName
+			}
 			s.mu.Unlock()
 		}
 		http.Error(w, "The OBS media server is unavailable. Try again shortly.", http.StatusServiceUnavailable)
@@ -127,12 +144,13 @@ func (s *signalingServer) obsSettings(w http.ResponseWriter, r *http.Request) {
 		s.recentStops[stopped] = stoppedRoom{}
 	}
 	current.sfuRoom = obsRoomName(id)
+	s.metrics.record(current.watchID(), "obs")
 	s.mu.Unlock()
-	if reserved {
+	if reserved && name == "" {
 		time.AfterFunc(hostDeadline, func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			if s.rooms[id] == current && len(current.viewers) == 0 {
+			if s.rooms[id] == current && current.name == "" && len(current.viewers) == 0 {
 				s.closeRoom(current, "")
 			}
 		})

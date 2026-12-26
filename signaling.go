@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -32,6 +33,7 @@ type signalingServer struct {
 	sfu         sfuConfig
 	obsEnabled  bool
 	obsMu       sync.Mutex
+	metrics     usageMetrics
 }
 
 type stoppedRoom struct {
@@ -41,6 +43,7 @@ type stoppedRoom struct {
 
 type room struct {
 	id         string
+	name       string
 	token      string
 	presenter  string
 	host       *subscriber
@@ -64,6 +67,7 @@ func newSubscriber() *subscriber {
 
 type event struct {
 	Type       string          `json:"type"`
+	Owner      string          `json:"owner,omitempty"`
 	Peer       string          `json:"peer,omitempty"`
 	Data       json.RawMessage `json:"data,omitempty"`
 	Token      string          `json:"token,omitempty"`
@@ -95,6 +99,47 @@ func ownsRoom(id, token string) bool {
 	return len(token) == 43 && sameToken(id, roomID(token))
 }
 
+// Keep names disjoint from the 24-character generated IDs, including old links.
+var customName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,21}[a-z0-9])?$`)
+var generatedID = regexp.MustCompile(`^[A-Za-z0-9_-]{24}$`)
+
+func (r *room) watchID() string {
+	if r.name != "" {
+		return r.name
+	}
+	return r.id
+}
+
+// Names live only on rooms. Lookup and assignment share s.mu, and closing a
+// room releases its name without a second registry to keep in sync.
+func (s *signalingServer) viewingRoom(id string) *room {
+	if len(id) == 24 {
+		return s.rooms[id]
+	}
+	for _, current := range s.rooms {
+		if current.name != "" && current.name == id {
+			return current
+		}
+	}
+	return nil
+}
+
+func (s *signalingServer) nameAvailable(w http.ResponseWriter, id, name string) bool {
+	if name == "" {
+		return true
+	}
+	if !customName.MatchString(name) {
+		http.Error(w, "Use 1–23 lowercase letters, digits or hyphens, starting and ending with a letter or digit.", http.StatusBadRequest)
+		return false
+	}
+	if other := s.viewingRoom(name); other != nil && other.id != id {
+		s.metrics.conflicts++
+		http.Error(w, "That name is in use. Choose another name or try again later.", http.StatusConflict)
+		return false
+	}
+	return true
+}
+
 func newRoom(id, token string) *room {
 	return &room{
 		id: id, token: token,
@@ -106,12 +151,18 @@ func (s *signalingServer) createRoom(w http.ResponseWriter, r *http.Request) {
 	token := randomToken(32)
 	current := newRoom(roomID(token), token)
 	s.mu.Lock()
+	current.name = r.Header.Get("X-VibeShare-Name")
+	if !s.nameAvailable(w, current.id, current.name) {
+		s.mu.Unlock()
+		return
+	}
 	if len(s.rooms) >= maxRooms {
 		s.mu.Unlock()
 		http.Error(w, "The server is full. Try again shortly.", http.StatusServiceUnavailable)
 		return
 	}
 	s.rooms[current.id] = current
+	s.metrics.record(current.watchID(), "create")
 	s.mu.Unlock()
 
 	time.AfterFunc(hostDeadline, func() {
@@ -173,6 +224,11 @@ func (s *signalingServer) hostEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "The server is full. Try again shortly.", http.StatusServiceUnavailable)
 		return
 	}
+	name := r.Header.Get("X-VibeShare-Name")
+	if !s.nameAvailable(w, id, name) {
+		s.mu.Unlock()
+		return
+	}
 	if current != nil && current.host != nil {
 		if !starting && current.presenter != "" && current.presenter != presenter {
 			s.mu.Unlock()
@@ -190,8 +246,10 @@ func (s *signalingServer) hostEvents(w http.ResponseWriter, r *http.Request) {
 		s.recentStops[stoppedAt] = stoppedRoom{}
 	}
 	host := newSubscriber()
+	current.name = name
 	current.presenter = presenter
 	current.host = host
+	s.metrics.record(current.watchID(), "host")
 	s.mu.Unlock()
 
 	defer func() {
@@ -210,8 +268,8 @@ func (s *signalingServer) viewerEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	id := r.PathValue("room")
-	current := s.rooms[id]
-	if s.obsEnabled && (current == nil || (current.host == nil && !current.obs)) && s.stoppedRoomIndex(id) < 0 {
+	current := s.viewingRoom(id)
+	if s.obsEnabled && len(id) == 24 && (current == nil || (current.host == nil && !current.obs)) && s.stoppedRoomIndex(id) < 0 {
 		s.mu.Unlock()
 		if err := s.restoreOBSRoom(r.Context(), id); err != nil {
 			http.Error(w, "The OBS media server is unavailable. Try again shortly.", http.StatusServiceUnavailable)
@@ -221,6 +279,7 @@ func (s *signalingServer) viewerEvents(w http.ResponseWriter, r *http.Request) {
 		current = s.rooms[id]
 	}
 	if current == nil || (current.host == nil && !current.obs) {
+		s.metrics.unavailable++
 		ended := s.stoppedRoomIndex(r.PathValue("room")) >= 0
 		s.mu.Unlock()
 		if ended {
@@ -235,7 +294,18 @@ func (s *signalingServer) viewerEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "The OBS share is starting. Try again shortly.", http.StatusServiceUnavailable)
 		return
 	}
+	// A reconnecting tab must not silently follow a name to a new presenter.
+	var owner string
+	if current.name == id {
+		owner = roomID(current.id)
+		if previous := r.Header.Get("X-VibeShare-Owner"); previous != "" && previous != owner {
+			s.mu.Unlock()
+			http.Error(w, "The previous share ended.", http.StatusGone)
+			return
+		}
+	}
 	if len(current.viewers) >= maxViewers {
+		s.metrics.full++
 		s.mu.Unlock()
 		http.Error(w, "This share is full. Try again when a viewer leaves.", http.StatusConflict)
 		return
@@ -247,11 +317,13 @@ func (s *signalingServer) viewerEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	current.viewers[peer] = viewer
+	s.metrics.record(id, "join")
 	ready := event{Type: "ready", Peer: peer, Token: viewer.token, ICEServers: s.iceServers, Fallback: s.sfu.url != ""}
 	if current.obs {
 		access := s.sfu.access(current.sfuRoom, peer, false)
 		ready = event{Type: "obs", SFU: &access}
 	}
+	ready.Owner = owner
 	s.mu.Unlock()
 
 	defer func() {
@@ -310,7 +382,7 @@ func (s *signalingServer) signal(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	current := s.rooms[r.PathValue("room")]
+	current := s.viewingRoom(r.PathValue("room"))
 	if current == nil || current.host == nil {
 		http.NotFound(w, r)
 		return
@@ -375,7 +447,7 @@ func (s *signalingServer) dropViewer(current *room, id string) {
 	close(current.viewers[id].done)
 	delete(current.viewers, id)
 	if current.obs {
-		if len(current.viewers) == 0 {
+		if len(current.viewers) == 0 && current.name == "" {
 			s.closeRoom(current, "")
 		}
 		return

@@ -45,6 +45,12 @@ func main() {
 		index = bytes.Replace(index, []byte(`data-obs="false"`), []byte(`data-obs="true"`), 1)
 	}
 	page := func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("room")
+		if r.Method == http.MethodGet && (generatedID.MatchString(id) || customName.MatchString(id)) {
+			app.mu.Lock()
+			app.metrics.record(id, "open")
+			app.mu.Unlock()
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Write(index)
@@ -62,6 +68,16 @@ func main() {
 	mux.HandleFunc("POST /api/rooms/{room}/obs", app.obsSettings)
 	mux.HandleFunc("DELETE /api/rooms/{room}/obs", app.obsSettings)
 	mux.HandleFunc("DELETE /api/rooms/{room}", app.endRoom)
+
+	if metricsAddr := os.Getenv("METRICS_ADDR"); metricsAddr != "" {
+		metricsMux := http.NewServeMux()
+		metricsMux.HandleFunc("GET /metrics", app.serveMetrics)
+		metricsServer := &http.Server{
+			Addr: metricsAddr, Handler: metricsMux,
+			ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second,
+		}
+		go func() { log.Fatal(metricsServer.ListenAndServe()) }()
+	}
 
 	server := &http.Server{
 		Addr:              *addr,

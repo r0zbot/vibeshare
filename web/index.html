@@ -59,6 +59,14 @@
             </select>
           </div>
           <div id="share-actions" class="share-actions">
+            <div id="name-field">
+              <label for="custom-name">Custom link (optional)</label>
+              <div class="link-field name-field">
+                <span>/watch/</span>
+                <input id="custom-name" type="text" placeholder="custom-name" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="name-hint">
+              </div>
+              <p class="hint" id="name-hint">Leave blank for a random link. Anyone can reuse a name after sharing ends or the server restarts.</p>
+            </div>
             <p class="hint" id="resume-hint" hidden>Choose a source to resume with the same viewing link.</p>
             <button type="button" class="primary" id="start-screen">Share screen</button>
             <button type="button" class="secondary" id="start-camera">Share camera</button>
@@ -85,10 +93,10 @@
                 <button type="button" id="copy-obs-token" aria-label="Copy OBS bearer token">Copy</button>
               </div>
             </div>
-            <button type="button" class="stop" id="stop-obs">Turn off OBS sharing</button>
           </section>
+          <button type="button" class="stop" id="stop-obs" hidden>Turn off OBS sharing</button>
           <button type="button" class="stop" id="stop" hidden>Stop sharing</button>
-          <div class="link-section">
+          <div class="link-section" id="link-section" hidden>
             <label for="share-link">Viewing link</label>
             <div class="link-field">
               <input id="share-link" type="text" readonly placeholder="Start sharing to get a link" spellcheck="false">
