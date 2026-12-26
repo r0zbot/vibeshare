@@ -5,7 +5,7 @@ const element = (id) => document.getElementById(id);
 const noVideoCap = -1;
 const idealCaptureFrameRate = 60;
 const resolutionWidths = { 480: 854, 720: 1280, 1080: 1920, 1440: 2560, 2160: 3840 };
-const defaultResolution = "1080";
+const defaultResolution = "source";
 const degradationPreferences = { motion: "maintain-framerate", detail: "maintain-resolution" };
 const defaultVideoMode = "motion";
 const senderUpdates = new WeakMap();
@@ -94,10 +94,53 @@ function rememberPresenter(room) {
   writeBrowserState(presenterKey, room);
 }
 
+function selectSettingsTab(selected) {
+  for (const tab of document.querySelectorAll(".settings-tabs [role=tab]")) {
+    const active = tab === selected;
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+    element(tab.getAttribute("aria-controls")).hidden = !active;
+  }
+}
+
+function setupSettingsTabs() {
+  const tabs = Array.from(document.querySelectorAll(".settings-tabs [role=tab]"));
+  for (const [index, tab] of tabs.entries()) {
+    tab.addEventListener("click", () => selectSettingsTab(tab));
+    tab.addEventListener("keydown", (event) => {
+      let next;
+      switch (event.key) {
+        case "ArrowLeft": next = tabs[(index + tabs.length - 1) % tabs.length]; break;
+        case "ArrowRight": next = tabs[(index + 1) % tabs.length]; break;
+        case "Home": next = tabs[0]; break;
+        case "End": next = tabs.at(-1); break;
+        default: return;
+      }
+      event.preventDefault();
+      selectSettingsTab(next);
+      next.focus();
+    });
+  }
+}
+
+function updateAudioOptions() {
+  const mixer = element("use-mixer").checked;
+  element("mixer-settings").hidden = !mixer;
+  element("mixer-hint").textContent = host
+    ? "Restart sharing to change the mixer or select another microphone."
+    : "Adjust volume, choose a microphone or enable noise suppression.";
+  const microphoneEnabled = mixer ? element("share-microphone").checked : element("include-audio").checked;
+  const hint = element("microphone-hint");
+  hint.hidden = Boolean(host) || !microphoneEnabled;
+  hint.textContent = mixer
+    ? "Your microphone stays on when you switch between screen and camera."
+    : "Camera shares use your default mic. Change this in Advanced under Use audio mixer.";
+}
+
 function restoreAudioChoice() {
   const option = element("include-audio");
   option.checked = typeof presenterRoom?.includeAudio === "boolean" ? presenterRoom.includeAudio : option.defaultChecked;
-  element("camera-mic-hint").hidden = !option.checked;
+  updateAudioOptions();
 }
 
 function cameraMessage(message = "") {
@@ -381,6 +424,7 @@ function selectedName() {
   const input = element("custom-name");
   const name = input.value.trim().toLowerCase();
   if (name && !namePattern.test(name)) {
+    selectSettingsTab(element("general-tab"));
     showHostMessage("Use 1–23 letters, digits or hyphens. Start and end with a letter or digit.");
     input.focus();
     return null;
@@ -411,8 +455,6 @@ function updateAudioLevels(remember = false) {
     element(input + "-level-value").value = slider.value + "%";
   }
   host?.mixer?.setLevels(levels);
-  element("mixer-hint").hidden = Boolean(host?.audioPrepared);
-  element("audio-mode-hint").hidden = !host?.audioPrepared || host.advancedAudio;
   if (remember) writeBrowserState(audioLevelsKey, levels);
 }
 
@@ -518,14 +560,16 @@ function showCaptureDetails(stream, label) {
 }
 
 function videoConstraints(resolution, frameRate, sourceKey, cameraID) {
-  const width = resolutionWidths[resolution];
-  const height = Number(resolution);
   const constraints = {
     frameRate: frameRate === noVideoCap ? { ideal: idealCaptureFrameRate } : { ideal: frameRate, max: frameRate },
-    width: { ideal: width, max: width },
-    height: { ideal: height, max: height },
   };
-  if (sourceKey === "camera") constraints.resizeMode = { ideal: "crop-and-scale" };
+  if (resolution !== "source") {
+    const width = resolutionWidths[resolution];
+    const height = Number(resolution);
+    constraints.width = { ideal: width, max: width };
+    constraints.height = { ideal: height, max: height };
+    if (sourceKey === "camera") constraints.resizeMode = { ideal: "crop-and-scale" };
+  }
   if (cameraID) constraints.deviceId = { exact: cameraID };
   return constraints;
 }
@@ -670,6 +714,8 @@ function setShareActions({ hidden, disabled }) {
   }
   element("start-obs").disabled = disabled;
   element("include-audio").disabled = disabled;
+  element("use-mixer").disabled = disabled;
+  updateAudioOptions();
   element("custom-name").disabled = disabled;
   element("share-microphone").disabled = disabled;
   updateMicrophoneSelection();
@@ -701,10 +747,7 @@ function showOBSSettings(settings) {
   const active = Boolean(settings);
   element("obs-settings").hidden = !active;
   element("stop-obs").hidden = !active;
-  element("resolution-field").hidden = active;
-  element("video-limits").hidden = active;
-  element("video-mode-field").hidden = active;
-  element("audio-settings").hidden = active;
+  element("session-settings").hidden = active;
   element("obs-server").value = settings?.server ?? "";
   element("obs-token").value = settings?.token ?? "";
   element("preview-message").textContent = active ? "Preview your stream in OBS" : "Your video will appear here";
@@ -812,7 +855,7 @@ async function startSharing(sourceKey) {
 
   const includeAudio = element("include-audio").checked;
   const cameraID = element("camera-device").value;
-  const advancedAudio = element("audio-settings").open;
+  const advancedAudio = element("use-mixer").checked;
   const applicationAudio = sourceKey === "screen" && includeAudio;
   const microphone = advancedAudio && element("share-microphone").checked;
   const session = {
@@ -1468,9 +1511,10 @@ if (watchPath) {
   startWatching();
 } else {
   element("host").hidden = false;
+  setupSettingsTabs();
   setupCameraPicker();
   const savedResolution = readBrowserState(resolutionKey);
-  if (typeof savedResolution === "string" && Object.hasOwn(resolutionWidths, savedResolution)) {
+  if (savedResolution === "source" || (typeof savedResolution === "string" && Object.hasOwn(resolutionWidths, savedResolution))) {
     preferredResolution = savedResolution;
   }
   const savedVideoMode = readBrowserState(videoModeKey);
@@ -1489,9 +1533,8 @@ if (watchPath) {
   });
   rememberPresenter(savedPresenter());
   restoreAudioChoice();
-  element("include-audio").addEventListener("change", (event) => {
-    element("camera-mic-hint").hidden = !event.target.checked;
-  });
+  element("include-audio").addEventListener("change", updateAudioOptions);
+  element("use-mixer").addEventListener("change", updateAudioOptions);
   const savedMicrophone = readBrowserState(microphoneKey);
   if (typeof savedMicrophone === "string" &&
       (savedMicrophone === "default" || savedMicrophone.startsWith("device:"))) {
@@ -1501,6 +1544,7 @@ if (watchPath) {
   shareMicrophone.checked = readBrowserState(shareMicrophoneKey) === true;
   shareMicrophone.addEventListener("change", () => {
     writeBrowserState(shareMicrophoneKey, shareMicrophone.checked);
+    updateAudioOptions();
     updateMicrophoneSelection();
     updateAudioLevels();
     updateMicNoise();

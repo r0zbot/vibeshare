@@ -128,17 +128,31 @@ video { position: absolute; width: 100%; height: 100%; inset: 0; object-fit: con
 .obs-settings .hint { margin: 0; }
 .audio-option { display: flex; align-items: center; gap: .55rem; margin: .4rem 0 0; cursor: pointer; }
 .audio-option input { width: 1rem; height: 1rem; margin: 0; accent-color: var(--accent); }
-.session-settings {
+#session-settings { margin-bottom: 1rem; }
+.settings-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: .25rem;
+  padding: .25rem;
+  margin-bottom: 1rem;
+  border-radius: 10px;
+  background: #111319;
+}
+.settings-tabs button { background: transparent; border-color: transparent; color: var(--muted); }
+.settings-tabs button[aria-selected="true"] { background: #332d49; border-color: #544873; color: var(--accent); }
+#session-settings [role="tabpanel"] { margin-bottom: 1rem; }
+#session-settings .hint { margin-top: .4rem; }
+#mixer-settings { margin-top: 1rem; }
+#video-limits {
   min-inline-size: 0;
   margin: 0 0 1rem;
   padding: .7rem .85rem .85rem;
   border: 1px solid var(--border);
   border-radius: 8px;
 }
-.session-settings summary { font-weight: 650; cursor: pointer; }
-#audio-settings[open] ~ #share-actions #camera-mic-hint { display: none; }
-.session-settings .hint { margin: .55rem 0 .65rem; }
-.session-settings .capture-field:last-child { margin-bottom: 0; }
+#video-limits summary { font-weight: 650; cursor: pointer; }
+#video-limits .hint { margin-bottom: .65rem; }
+#video-limits .capture-field:last-child { margin-bottom: 0; }
 .microphone-field { margin: .8rem 0; }
 .microphone-field button { margin-top: .4rem; }
 .audio-level { display: grid; grid-template-columns: 1fr auto; gap: .25rem .6rem; }
