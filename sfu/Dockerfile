@@ -1,5 +1,5 @@
 FROM livekit/livekit-server:v1.13.11 AS livekit
-FROM livekit/ingress:v1.5.0
+FROM livekit/ingress:v1.6.0
 
 RUN apt-get update && apt-get install -y --no-install-recommends nginx redis-server \
     && rm -rf /var/lib/apt/lists/*
