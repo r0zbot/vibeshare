@@ -28,6 +28,7 @@ const presenterKey = "vibeshare.presenter";
 const viewerKey = "vibeshare.viewer";
 const resolutionKey = "vibeshare.resolution";
 const videoModeKey = "vibeshare.videoMode";
+const cameraKey = "vibeshare.camera";
 const obsEnabled = document.body.dataset.obs === "true";
 const copyTimers = new WeakMap();
 let host;
@@ -36,6 +37,8 @@ let presenterRoom;
 let obsBusy = false;
 let preferredResolution = defaultResolution;
 let preferredVideoMode = defaultVideoMode;
+let cameraListVersion = 0;
+let listingCameras = false;
 let pendingStop;
 
 function readState(key, storage = "sessionStorage") {
@@ -82,6 +85,81 @@ function rememberPresenter(room) {
 function restoreAudioChoice() {
   const option = element("include-audio");
   option.checked = typeof presenterRoom?.includeAudio === "boolean" ? presenterRoom.includeAudio : option.defaultChecked;
+}
+
+function cameraMessage(message = "") {
+  const notice = element("camera-error");
+  notice.textContent = message;
+  notice.hidden = !message;
+}
+
+async function refreshCameras() {
+  const version = ++cameraListVersion;
+  const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+  if (version !== cameraListVersion) return;
+  const cameras = devices.filter((device) => device.kind === "videoinput" && device.deviceId);
+  const select = element("camera-device");
+  const preferredCamera = select.value;
+  select.replaceChildren(new Option("Default camera", ""));
+  cameras.forEach(({ deviceId, label }, index) => {
+    select.add(new Option(label || "Camera " + (index + 1), deviceId));
+  });
+  const named = cameras.some((camera) => camera.label);
+  if (preferredCamera && !cameras.some((camera) => camera.deviceId === preferredCamera)) {
+    // Never silently broadcast a different camera if the saved device disappears.
+    const missing = new Option(named ? "Camera unavailable" : "Saved camera", preferredCamera);
+    missing.disabled = true;
+    select.add(missing);
+  }
+  select.value = preferredCamera;
+  element("list-cameras").hidden = named;
+  element("camera-hint").hidden = named;
+  if (named) cameraMessage();
+  return cameras.length;
+}
+
+function setCameraButtonsDisabled(disabled) {
+  element("list-cameras").disabled = disabled;
+  element("start-camera").disabled = disabled;
+}
+
+async function listCameras() {
+  listingCameras = true;
+  setCameraButtonsDisabled(true);
+  cameraMessage();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    // Some browsers only expose device names while capture is active.
+    if (await refreshCameras() === 0) {
+      cameraMessage("This browser only offers the default camera.");
+    }
+  } catch (error) {
+    cameraMessage(error.name === "NotAllowedError"
+      ? "Allow camera access to see your webcams."
+      : "Couldn’t open the camera. Check that it’s connected and available.");
+  } finally {
+    for (const track of stream?.getTracks() ?? []) track.stop();
+    listingCameras = false;
+    setCameraButtonsDisabled(Boolean(host || obsBusy));
+  }
+}
+
+function setupCameraPicker() {
+  const devices = navigator.mediaDevices;
+  if (!devices?.getUserMedia || !devices.enumerateDevices) return;
+  const saved = readBrowserState(cameraKey);
+  if (typeof saved === "string" && saved) {
+    element("camera-device").add(new Option("Saved camera", saved, false, true));
+  }
+  element("camera-field").hidden = false;
+  element("camera-device").addEventListener("change", (event) => {
+    writeBrowserState(cameraKey, event.target.value || null);
+    cameraMessage();
+  });
+  element("list-cameras").addEventListener("click", listCameras);
+  devices.addEventListener("devicechange", refreshCameras);
+  refreshCameras();
 }
 
 function selectedName() {
@@ -208,7 +286,8 @@ function changeVideoMode() {
 function setShareActions({ hidden, disabled }) {
   element("share-actions").hidden = hidden;
   element("start-screen").disabled = disabled;
-  element("start-camera").disabled = disabled;
+  setCameraButtonsDisabled(disabled || listingCameras);
+  element("camera-device").disabled = disabled;
   element("start-obs").disabled = disabled;
   element("include-audio").disabled = disabled;
   element("custom-name").disabled = disabled;
@@ -331,6 +410,7 @@ async function startSharing(sourceKey) {
   }
 
   const includeAudio = element("include-audio").checked;
+  const cameraID = sourceKey === "camera" ? element("camera-device").value : "";
   const session = {
     controller: new AbortController(), peers: new Map(), room: presenterRoom,
     presenterID: crypto.randomUUID(), sourceKey, includeAudio, name,
@@ -347,6 +427,7 @@ async function startSharing(sourceKey) {
       video: videoConstraints(preferredResolution, sourceKey),
       audio: includeAudio,
     };
+    if (cameraID) options.video.deviceId = { exact: cameraID };
     if (sourceKey === "screen") {
       options.selfBrowserSurface = "exclude";
       if (includeAudio) {
@@ -360,6 +441,7 @@ async function startSharing(sourceKey) {
       return;
     }
     session.stream = stream;
+    if (sourceKey === "camera" && navigator.mediaDevices.enumerateDevices) refreshCameras();
     session.track = stream.getVideoTracks()[0];
     session.track.contentHint = preferredVideoMode;
     session.track.addEventListener("ended", () => {
@@ -384,7 +466,12 @@ async function startSharing(sourceKey) {
   } catch (error) {
     if (host === session) {
       let message = error.name === "NotAllowedError" ? source.denied : error.message;
-      if (error.name === "OverconstrainedError") {
+      if (cameraID && error.constraint === "deviceId") {
+        message = "That webcam is unavailable. Choose another webcam or the default camera.";
+        refreshCameras();
+      } else if (sourceKey === "camera" && error.name === "NotFoundError") {
+        message = "Check that your webcam is connected and a microphone is available if you selected audio.";
+      } else if (error.name === "OverconstrainedError") {
         message = "This source can’t start at that resolution. Try another size.";
       } else if (error.status === 404) {
         rememberPresenter(null);
@@ -923,6 +1010,7 @@ if (watchPath) {
   startWatching();
 } else {
   element("host").hidden = false;
+  setupCameraPicker();
   const savedResolution = readBrowserState(resolutionKey);
   if (typeof savedResolution === "string" && Object.hasOwn(resolutionWidths, savedResolution)) {
     preferredResolution = savedResolution;
